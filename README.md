@@ -4,7 +4,7 @@
 
 Rather than trusting a single black-box commercial API or proxying your coordinates through a third-party server, Millibar queries **independent European numerical weather prediction (NWP) models**, national meteorological station networks, Doppler radar composites, satellite radiation archives, and official CAP warning feeds **directly from your phone**, fuses them with variable-specific meteorology, and **learns local model bias and skill on-device in SQLite**.
 
-* **Current version:** `v0.1` (early preview, `0.x` series) — download APKs from [GitHub Releases](https://github.com/enricofrigoli/MillibarApp/releases).
+* **Current version:** `v0.1.1` (early preview, `0.x` series) — download APKs from [GitHub Releases](https://github.com/enricofrigoli/MillibarApp/releases).
 * **Languages:** 🇬🇧 English · 🇩🇪 Deutsch · 🇮🇹 Italiano — follows your device language automatically, or pick one live in **Settings → App Language** (also localizes city search, MeteoAlarm CAP warnings, and Euregio/Bavaria avalanche bulletins where available).
 * **Built-in update checker:** Millibar can query the public GitHub Releases API of [`enricofrigoli/MillibarApp`](https://github.com/enricofrigoli/MillibarApp) (at most once every 24 h on app open, or manually via **Settings → App Updates → Check now**) and shows a dismissible banner when a newer version exists. Tapping it opens the APK / release page in your browser — no extra permissions, no self-installing, and the auto-check can be switched off.
 
@@ -55,6 +55,17 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 * **Run-to-Run Forecast Evolution (`dProg/dt`):** Overlays Current vs. `-24h` and `-48h` runs (anchored to Millibar consensus with automatic local SQLite snapshot fallback offline).
 * **Model Disagreement Highlights:** Automatically surfaces the largest 72h precipitation, temperature, wind gust, and bimodal low-stratus/fog splits.
 * **On-Device SQLite Self-Calibration Loop:** Displays per-variable model weights, EWMA bias, MAE, and verified sample count `N`; toggle local calibration on/off to compare calibrated vs. raw prior fusion; pick custom regional ARPA or SYNOP ground-truth stations; run manual verification or reset history per city.
+
+---
+
+## Optional Extras: Google Weather & Rainbow.ai
+
+Millibar works fully without any API keys. Two optional personal keys add extra data sources, and both providers have a free allowance:
+
+* **Rainbow.ai radar:** [sign up at Rainbow.ai](https://developer.rainbow.ai/signup/) for a free key (10,000 calls/month, no credit card). It adds Rainbow's 1 km AI radar nowcast for the next 0–4 hours across Europe, plus future radar frames on the live radar map.
+* **Google weather model:** get a key for the [Google Maps Platform Weather API](https://developers.google.com/maps/documentation/weather). Google includes a monthly free allowance, but you need to enable billing on your Google Cloud project to create the key. It adds Google's forecast to the **Models** tab as an independent benchmark, never blended into Millibar's consensus.
+
+Paste each key in **Settings (⚙)** and set a monthly call cap so you stay within the free allowance. Step-by-step instructions are in [`docs/BYOK_AND_BACKUP_GUIDE.md`](docs/BYOK_AND_BACKUP_GUIDE.md).
 
 ---
 
