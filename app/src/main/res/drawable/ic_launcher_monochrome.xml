@@ -1,0 +1,25 @@
+<!-- Android 13+ themed icon: the launcher tints this layer and only uses its alpha. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.3"
+        android:pathData="M24,56 C34,42 44,40 54,48 S74,58 84,42 L84,66 C76,80 64,76 54,68 S34,62 24,70 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M24,60 C34,49 44,47 54,54 S74,63 84,50 L84,60 C76,72 64,70 54,63 S34,58 24,66 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,63 C34,52.5 44,50.5 54,58.5 S74,66.5 84,55" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M72,25.5 A8,8 0 1,1 72,41.5 A8,8 0 1,1 72,25.5 Z" />
+</vector>
