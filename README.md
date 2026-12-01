@@ -12,13 +12,11 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 
 ## Screenshots
 
-| Forecast | 10-day outlook | Now: conditions & radar | Now: 24h history & nowcast |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/forecast.jpg" width="200" alt="Forecast tab: station-anchored consensus temperature with confidence pill, next 24 hours, and 36-hour temperature trend with model spread"> | <img src="docs/screenshots/forecast-10-day.jpg" width="200" alt="10-day outlook with daily high/low ranges and per-day model temperature spread"> | <img src="docs/screenshots/now-radar.jpg" width="200" alt="Now tab: wind, humidity, pressure and air quality tiles above the live precipitation radar map"> | <img src="docs/screenshots/now-history-nowcast.jpg" width="200" alt="Past 24 hours of observed station temperature and the 6-hour nowcast in 15-minute steps"> |
+*Scroll sideways to see all seven.*
 
-| Now: models vs. nearby station | Now: air quality | Models: 72h comparison |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/now-models-vs-station.jpg" width="200" alt="Fog, rain/snow phase margin and CAPE, plus live error of each model against the nearest ARPA station"> | <img src="docs/screenshots/now-air-quality.jpg" width="200" alt="Air quality pollutants on good-to-very-poor scales with the European AQI"> | <img src="docs/screenshots/models-comparison.jpg" width="200" alt="Models tab: 72-hour temperature comparison of nine European models plus the Google benchmark"> |
+| Forecast | 10-day outlook | Now: conditions & radar | Now: 24h history & nowcast | Now: models vs. nearby station | Now: air quality | Models: 72h comparison |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/forecast.jpg" width="250" alt="Forecast tab: station-anchored consensus temperature with confidence pill, next 24 hours, and 36-hour temperature trend with model spread"> | <img src="docs/screenshots/forecast-10-day.jpg" width="250" alt="10-day outlook with daily high/low ranges and per-day model temperature spread"> | <img src="docs/screenshots/now-radar.jpg" width="250" alt="Now tab: wind, humidity, pressure and air quality tiles above the live precipitation radar map"> | <img src="docs/screenshots/now-history-nowcast.jpg" width="250" alt="Past 24 hours of observed station temperature and the 6-hour nowcast in 15-minute steps"> | <img src="docs/screenshots/now-models-vs-station.jpg" width="250" alt="Fog, rain/snow phase margin and CAPE, plus live error of each model against the nearest ARPA station"> | <img src="docs/screenshots/now-air-quality.jpg" width="250" alt="Air quality pollutants on good-to-very-poor scales with the European AQI"> | <img src="docs/screenshots/models-comparison.jpg" width="250" alt="Models tab: 72-hour temperature comparison of nine European models plus the Google benchmark"> |
 
 ---
 
