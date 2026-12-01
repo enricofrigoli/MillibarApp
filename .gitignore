@@ -1,0 +1,33 @@
+# Gradle & Build Outputs
+.gradle/
+build/
+*/build/
+.kotlin/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local IDE & SDK Configuration
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Signing Keys, Keystores & Personal Secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+secrets.properties
+
+# Encrypted User Backups (never commit personal .mbar files)
+*.mbar
+
+# Logs & Scratch
+*.log
+hs_err_pid*
+replay_pid*

@@ -1,0 +1,1542 @@
+package com.millibar.app.data.repository
+
+import androidx.room.withTransaction
+import com.millibar.app.data.local.ApiKeysConfigSnapshot
+import com.millibar.app.data.local.ApiKeysStore
+import com.millibar.app.data.local.BackupCalibrationRow
+import com.millibar.app.data.local.BackupGroundTruthRow
+import com.millibar.app.data.local.BackupSnapshotRow
+import com.millibar.app.data.local.CachedForecastEntity
+import com.millibar.app.data.local.CachedLiveTelemetryEntity
+import com.millibar.app.data.local.EncryptedBackupManager
+import com.millibar.app.data.local.ForecastSnapshotEntity
+import com.millibar.app.data.local.MillibarBackupPayload
+import com.millibar.app.data.local.MillibarDatabase
+import com.millibar.app.data.local.ModelCalibrationEntity
+import com.millibar.app.data.local.ObservedGroundTruthEntity
+import com.millibar.app.data.local.SavedLocationEntity
+import com.millibar.app.data.remote.AlpineStationsClient
+import com.millibar.app.data.remote.BrightSkyClient
+import com.millibar.app.data.remote.GitHubUpdateClient
+import com.millibar.app.data.remote.GoogleWeatherClient
+import com.millibar.app.data.remote.ItalianArpaClient
+import com.millibar.app.data.remote.MetarClient
+import com.millibar.app.data.remote.MeteoAlarmClient
+import com.millibar.app.data.remote.OfficialAirQualityClient
+import com.millibar.app.data.remote.OpenMeteoClient
+import com.millibar.app.data.remote.RadarMapClient
+import com.millibar.app.data.remote.RainbowAiClient
+import com.millibar.app.data.remote.RegionalAlpineClient
+import com.millibar.app.data.remote.SensorCommunityClient
+import com.millibar.app.domain.AlpineAndRegionalWindEngine
+import com.millibar.app.domain.AstronomyEngine
+import com.millibar.app.domain.CalibrationEngine
+import com.millibar.app.domain.ForecastTrendEngine
+import com.millibar.app.domain.NowTelemetryEngine
+import com.millibar.app.domain.RegionResolver
+import com.millibar.app.domain.WeatherFusionEngine
+import com.millibar.app.domain.i18n.AppLanguagePref
+import com.millibar.app.domain.i18n.tr
+import com.millibar.app.domain.model.AirQualitySnapshot
+import com.millibar.app.domain.model.ApiKeyTestResult
+import com.millibar.app.domain.model.ArpaStationInfo
+import com.millibar.app.domain.model.CurrentObservation
+import com.millibar.app.domain.model.EnsembleSpreadPoint
+import com.millibar.app.domain.model.FusedForecastBundle
+import com.millibar.app.domain.model.GroundTruthSourceType
+import com.millibar.app.domain.model.LiveStationKind
+import com.millibar.app.domain.model.LiveStationReading
+import com.millibar.app.domain.model.ModelId
+import com.millibar.app.domain.model.Past24hHourlyPoint
+import com.millibar.app.domain.model.PreviousRunHourlyPoint
+import com.millibar.app.domain.model.RadarMapMetadata
+import com.millibar.app.domain.model.RadarNowcastPoint
+import com.millibar.app.domain.model.RawHourlyPoint
+import com.millibar.app.domain.model.RawLiveTelemetry
+import com.millibar.app.domain.model.RawMinutely15ModelSeries
+import com.millibar.app.domain.model.RawModelForecast
+import com.millibar.app.domain.model.RawPreviousRunsSeries
+import com.millibar.app.domain.model.RawRegionalContext
+import com.millibar.app.domain.model.RegionTag
+import com.millibar.app.domain.model.SavedLocation
+import com.millibar.app.domain.model.StationConstants
+import com.millibar.app.domain.model.TerrainHorizonProfile
+import com.millibar.app.domain.model.UpdateCheckOutcome
+import com.millibar.app.domain.model.WeatherAlert
+import com.millibar.app.domain.model.WeatherVariable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Locale
+import kotlin.math.abs
+
+data class VerificationReport(
+    val newlyVerifiedSnapshots: Int,
+    val pendingSnapshots: Int,
+    val groundTruthLabel: String,
+    val observationsStored: Int,
+)
+
+class WeatherRepository(
+    private val db: MillibarDatabase,
+    private val openMeteo: OpenMeteoClient,
+    private val brightSky: BrightSkyClient,
+    private val meteoAlarm: MeteoAlarmClient,
+    private val italianArpa: ItalianArpaClient,
+    private val alpineStations: AlpineStationsClient,
+    private val metarClient: MetarClient,
+    private val sensorCommunityClient: SensorCommunityClient,
+    private val officialAqClient: OfficialAirQualityClient,
+    private val regionalAlpineClient: RegionalAlpineClient,
+    val radarMapClient: RadarMapClient,
+    private val googleWeatherClient: GoogleWeatherClient,
+    private val rainbowAiClient: RainbowAiClient,
+    val apiKeysStore: ApiKeysStore,
+    private val json: Json,
+    private val gitHubUpdateClient: GitHubUpdateClient? = null,
+    private val onBackgroundSyncChanged: ((Boolean) -> Unit)? = null,
+) {
+    private val cacheTtlSec = 25 * 60L // 25 minutes for NWP forecast grids
+    private val liveTelemetryTtlSec = 15 * 60L // 15 minutes for live stations & street AQ
+
+    val apiKeysConfig: StateFlow<ApiKeysConfigSnapshot> = apiKeysStore.config
+
+    fun setBackgroundSyncEnabled(enabled: Boolean) {
+        apiKeysStore.setBackgroundSyncEnabled(enabled)
+        onBackgroundSyncChanged?.invoke(enabled)
+    }
+
+    suspend fun checkForAppUpdates(currentVersionName: String): UpdateCheckOutcome? {
+        val client = gitHubUpdateClient ?: return null
+        val outcome = client.checkForUpdates(currentVersionName)
+        if (outcome !is UpdateCheckOutcome.Error) {
+            apiKeysStore.recordUpdateCheckTimestamp(System.currentTimeMillis() / 1000L)
+        }
+        return outcome
+    }
+
+    suspend fun testGoogleWeatherKey(candidateKey: String, location: SavedLocation): ApiKeyTestResult {
+        val result = googleWeatherClient.testApiKey(candidateKey, location.lat, location.lon)
+        if (result.statusCode != null && result.statusCode in 200..299) {
+            apiKeysStore.recordGoogleWeatherCalls(1)
+        }
+        return result
+    }
+
+    suspend fun testRainbowAiKey(candidateKey: String, location: SavedLocation): ApiKeyTestResult {
+        val (result, callsMade) = rainbowAiClient.testApiKey(candidateKey, location.lat, location.lon)
+        if (callsMade > 0) {
+            apiKeysStore.recordRainbowAiCalls(callsMade)
+        }
+        return result
+    }
+
+    fun observeLocations(): Flow<List<SavedLocation>> =
+        db.locationDao().observeAll().map { list -> list.map { it.toDomain(json) } }
+
+    suspend fun ensureDefaultLocations(): List<SavedLocation> {
+        val existing = db.locationDao().getAll()
+        if (existing.isNotEmpty()) return existing.map { it.toDomain(json) }
+
+        val defaults = listOf(
+            SavedLocation(
+                name = "Munich",
+                adminRegion = "Bavaria",
+                countryCode = "DE",
+                lat = 48.1372,
+                lon = 11.5756,
+                elevationM = 519.0,
+                regionTag = RegionTag.DE_SOUTH,
+                groundTruthType = GroundTruthSourceType.AUTO_DEFAULT,
+                isPrimary = true,
+            ),
+            SavedLocation(
+                name = "Milan",
+                adminRegion = "Lombardy",
+                countryCode = "IT",
+                lat = 45.4642,
+                lon = 9.1900,
+                elevationM = 122.0,
+                regionTag = RegionTag.IT_NORTH,
+                groundTruthType = GroundTruthSourceType.AUTO_DEFAULT,
+                isPrimary = false,
+            ),
+            SavedLocation(
+                name = "Rome",
+                adminRegion = "Lazio",
+                countryCode = "IT",
+                lat = 41.9028,
+                lon = 12.4964,
+                elevationM = 21.0,
+                regionTag = RegionTag.IT_CENTRAL,
+                groundTruthType = GroundTruthSourceType.AUTO_DEFAULT,
+                isPrimary = false,
+            ),
+        )
+        defaults.forEach { db.locationDao().insert(SavedLocationEntity.fromDomain(it, json)) }
+        return db.locationDao().getAll().map { it.toDomain(json) }
+    }
+
+    suspend fun addLocation(loc: SavedLocation): Long =
+        db.locationDao().insert(SavedLocationEntity.fromDomain(loc, json))
+
+    suspend fun deleteLocation(locationId: Long) {
+        db.locationDao().deleteById(locationId)
+        db.forecastCacheDao().delete(locationId)
+        db.liveTelemetryCacheDao().delete(locationId)
+        db.snapshotDao().deleteForLocation(locationId)
+        db.groundTruthDao().deleteForLocation(locationId)
+        db.calibrationDao().deleteForLocation(locationId)
+    }
+
+    suspend fun setPrimaryLocation(locationId: Long) {
+        db.locationDao().setPrimary(locationId)
+    }
+
+    suspend fun searchCities(query: String): List<SavedLocation> = openMeteo.searchCities(query)
+
+    suspend fun discoverNearbyArpaStations(location: SavedLocation): List<ArpaStationInfo> =
+        italianArpa.discoverNearbyStations(
+            lat = location.lat,
+            lon = location.lon,
+            maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
+        )
+
+    suspend fun fetchRadarMapMetadata(forceRefresh: Boolean = false): RadarMapMetadata? =
+        radarMapClient.fetchRadarMetadata(forceRefresh)
+
+    suspend fun updateGroundTruthSource(
+        locationId: Long,
+        sourceType: GroundTruthSourceType,
+        arpaStation: ArpaStationInfo?,
+    ) {
+        val entity = db.locationDao().getById(locationId) ?: return
+        val updated = entity.toDomain(json).copy(
+            groundTruthType = sourceType,
+            arpaStation = arpaStation,
+        )
+        db.locationDao().update(SavedLocationEntity.fromDomain(updated, json))
+    }
+
+    suspend fun resetCalibration(locationId: Long) {
+        db.calibrationDao().deleteForLocation(locationId)
+        db.snapshotDao().deleteForLocation(locationId)
+        db.groundTruthDao().deleteForLocation(locationId)
+    }
+
+    suspend fun countPendingSnapshots(locationId: Long): Int =
+        db.snapshotDao().countPending(locationId)
+
+    /**
+     * Loads and fuses multi-model weather data + 15m hyper-short nowcast + dProg/dt trend +
+     * astronomy (with 3D mountain horizon) + Alpine/regional-wind diagnostics + live <= 40 km Now telemetry
+     * + optional BYOK Google Weather benchmark & Rainbow.ai 4h AI radar nowcast.
+     */
+    suspend fun getFusedForecast(
+        locationId: Long,
+        applyCalibration: Boolean = true,
+        forceRefresh: Boolean = false,
+    ): Result<FusedForecastBundle> = withContext(Dispatchers.Default) {
+        val locEntity = db.locationDao().getById(locationId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Location not found"))
+        val location = locEntity.toDomain(json)
+        val nowSec = System.currentTimeMillis() / 1000L
+
+        val cached = db.forecastCacheDao().get(locationId)
+        val cachedRegionalContext = cached?.regionalContextJson?.let {
+            runCatching { json.decodeFromString<RawRegionalContext>(it) }.getOrNull()
+        }
+        // Re-fetch once if upgraded from DB v2 or if Google Weather BYOK was enabled after caching this city
+        val hasV3Fields = cached?.minutely15Json != null
+        val missingGoogleInCache = apiKeysStore.currentSnapshot().isGoogleActive && cachedRegionalContext?.googleBenchmark == null
+        val isCacheFresh = cached != null && hasV3Fields && !missingGoogleInCache && (nowSec - cached.fetchedAtEpochSec) < cacheTtlSec
+
+        val forecastDeferred = async {
+            if (!forceRefresh && isCacheFresh) cached
+            else runCatching {
+                fetchAndCacheRemote(
+                    location = location,
+                    nowSec = nowSec,
+                    existingTerrainHorizon = cachedRegionalContext?.terrainHorizon,
+                )
+            }.getOrNull() ?: cached
+        }
+        val liveTelemetryDeferred = async {
+            getOrFetchLiveTelemetry(location, nowSec, forceRefresh)
+        }
+
+        val bundleSource = forecastDeferred.await()
+            ?: return@withContext Result.failure(
+                IllegalStateException(
+                    tr(
+                        "Unable to fetch weather data and no offline cache is available.",
+                        "Wetterdaten konnten nicht geladen werden und kein Offline-Cache ist verfügbar.",
+                        "Impossibile scaricare i dati meteo e nessuna cache offline è disponibile.",
+                    ),
+                ),
+            )
+        val liveTelemetry = liveTelemetryDeferred.await()
+
+        val rawModels = decodeOrDefault(bundleSource.rawModelsJson, emptyList<RawModelForecast>())
+        val ensemble = decodeOrDefault(bundleSource.ensembleJson, emptyMap<Long, EnsembleSpreadPoint>())
+        val bsCurrentObs = bundleSource.currentObsJson?.let {
+            runCatching { json.decodeFromString<CurrentObservation>(it) }.getOrNull()
+        }?.takeIf {
+            it.stationDistanceKm == null || it.stationDistanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+        }
+        // In Italy, Alps & rest of Europe, promote best elevation-matched official station strictly <= 40 km
+        val effectiveCurrentObs = bsCurrentObs ?: promoteOfficialStationToCurrentObs(liveTelemetry, location.elevationM)
+
+        val alerts = decodeOrDefault(bundleSource.alertsJson, emptyList<WeatherAlert>())
+        val rawRadar = liveTelemetry?.radarNowcast?.takeIf { it.isNotEmpty() }
+            ?: decodeOrDefault(bundleSource.radarJson, emptyList<RadarNowcastPoint>())
+        val radar = rawRadar.filter { it.epochSec >= nowSec - 360L }
+        val aq = bundleSource.airQualityJson?.let {
+            runCatching { json.decodeFromString<AirQualitySnapshot>(it) }.getOrNull()
+        }
+        val minutely15 = bundleSource.minutely15Json?.let {
+            decodeOrDefault(it, emptyList<RawMinutely15ModelSeries>())
+        }.orEmpty()
+        val previousRuns = bundleSource.previousRunsJson?.let {
+            runCatching { json.decodeFromString<RawPreviousRunsSeries>(it) }.getOrNull()
+        } ?: buildPreviousRunsFromLocalSnapshots(locationId, nowSec, rawModels)
+        val regionalContext = bundleSource.regionalContextJson?.let {
+            runCatching { json.decodeFromString<RawRegionalContext>(it) }.getOrNull()
+        }
+
+        val calRecords = loadCalibrationMap(locationId)
+        val diurnalCalRecords = loadDiurnalTempCalibrationMap(locationId)
+        val liveLapseEstimate = CalibrationEngine.estimateLiveLapseRate(
+            stations = liveTelemetry?.stations.orEmpty(),
+            nowEpochSec = nowSec,
+        )
+
+        val baseFused = WeatherFusionEngine.fuse(
+            location = location,
+            nowEpochSec = nowSec,
+            rawModels = rawModels,
+            ensembleSpread = ensemble,
+            currentObservation = effectiveCurrentObs,
+            alerts = alerts,
+            radarNowcast = radar,
+            airQuality = aq,
+            calibrationRecords = calRecords,
+            diurnalTempCalibration = diurnalCalRecords,
+            terrainHorizon = regionalContext?.terrainHorizon,
+            liveLapseRateCPer100m = liveLapseEstimate?.rateCPer100m,
+            applyCalibration = applyCalibration,
+            activeGroundTruthLabel = describeGroundTruth(location),
+        )
+
+        val cityZone = runCatching { ZoneId.of(baseFused.timezoneId) }.getOrDefault(ZoneOffset.UTC)
+
+        val nowSummary = NowTelemetryEngine.buildSummary(
+            location = location,
+            nowEpochSec = nowSec,
+            hourlyConsensus = baseFused.hourly,
+            rawModels = rawModels,
+            airQuality = aq,
+            liveTelemetry = liveTelemetry,
+            timeZone = cityZone,
+        )
+
+        val rainbowPts = if (apiKeysStore.currentSnapshot().rainbowAiEnabled &&
+            apiKeysStore.currentSnapshot().hasRainbowAiKey
+        ) {
+            liveTelemetry?.rainbowNowcast.orEmpty()
+        } else {
+            emptyList()
+        }
+        val rainbowSummary = RainbowAiClient.buildSummary(
+            points = rainbowPts,
+            intensitySummary = liveTelemetry?.rainbowIntensity,
+            nowEpochSec = nowSec,
+            fetchedAtEpochSec = liveTelemetry?.fetchedAtEpochSec ?: nowSec,
+        )
+
+        val hyperShort = WeatherFusionEngine.fuseHyperShortNowcast(
+            nowEpochSec = nowSec,
+            minutelySeries = minutely15,
+            radarNowcast = radar,
+            hourlyConsensus = baseFused.hourly,
+            rainbowNowcast = rainbowPts,
+        )
+
+        val (trendSummary, annotatedDaily) = ForecastTrendEngine.buildTrendAndAnnotateDaily(
+            nowEpochSec = nowSec,
+            hourlyConsensus = baseFused.hourly,
+            dailyConsensus = baseFused.daily,
+            previousRuns = previousRuns,
+            timeZone = cityZone,
+        )
+
+        val alpineSummary = AlpineAndRegionalWindEngine.buildSummary(
+            location = location,
+            hourly = baseFused.hourly,
+            nearbyStations = nowSummary?.nearbyStations.orEmpty(),
+            rawContext = regionalContext,
+        )
+
+        val googleBench = if (apiKeysStore.currentSnapshot().googleWeatherEnabled &&
+            apiKeysStore.currentSnapshot().hasGoogleWeatherKey
+        ) {
+            regionalContext?.googleBenchmark?.let { rawGoogle ->
+                val gCal = calRecords[ModelId.GOOGLE_WEATHER to WeatherVariable.TEMPERATURE]
+                GoogleWeatherClient.annotateComparison(
+                    raw = rawGoogle,
+                    millibarHourly = baseFused.hourly,
+                    verifiedSampleCount = gCal?.sampleCount ?: 0,
+                    verifiedEwmaBias = gCal?.takeIf { it.sampleCount > 0 }?.ewmaBias,
+                    verifiedEwmaMae = gCal?.takeIf { it.sampleCount > 0 }?.ewmaMae,
+                )
+            }
+        } else {
+            null
+        }
+
+        Result.success(
+            baseFused.copy(
+                daily = annotatedDaily,
+                nowSummary = nowSummary,
+                hyperShortNowcast = hyperShort,
+                forecastTrend = trendSummary,
+                alpineSummary = alpineSummary,
+                googleBenchmark = googleBench,
+                rainbowNowcast = rainbowSummary,
+            ),
+        )
+    }
+
+    private suspend fun getOrFetchLiveTelemetry(
+        location: SavedLocation,
+        nowSec: Long,
+        forceRefresh: Boolean,
+    ): RawLiveTelemetry? = coroutineScope {
+        val cached = db.liveTelemetryCacheDao().get(location.id)
+        if (!forceRefresh && cached != null && (nowSec - cached.fetchedAtEpochSec) < liveTelemetryTtlSec) {
+            val decoded = runCatching {
+                json.decodeFromString<RawLiveTelemetry>(cached.telemetryJson)
+            }.getOrNull()
+            val missingRainbow = apiKeysStore.currentSnapshot().isRainbowActive &&
+                decoded?.rainbowNowcast.isNullOrEmpty() &&
+                decoded?.rainbowIntensity == null
+            if (decoded != null && decoded.past24hPoints.isNotEmpty() && !missingRainbow) {
+                return@coroutineScope decoded
+            }
+        }
+
+        val isGermany = RegionResolver.supportsBrightSky(location.regionTag)
+        val isItaly = RegionResolver.isItaly(location.regionTag)
+        val rainbowKey = if (apiKeysStore.hasRainbowQuotaRemaining(1)) apiKeysStore.getRainbowAiKey() else null
+
+        val dwdDef = async {
+            if (isGermany) runCatching { brightSky.fetchNearbySynopStations(location.lat, location.lon) }
+                .getOrDefault(emptyList())
+            else emptyList()
+        }
+        val arpaDef = async {
+            if (isItaly) runCatching {
+                italianArpa.fetchLiveNearbyReadings(location.lat, location.lon, location.arpaStation)
+            }.getOrDefault(emptyList())
+            else emptyList()
+        }
+        val alpineDef = async {
+            runCatching {
+                alpineStations.fetchNearbyStations(
+                    lat = location.lat,
+                    lon = location.lon,
+                    targetElevationM = location.elevationM,
+                )
+            }.getOrDefault(emptyList())
+        }
+        val metarDef = async {
+            runCatching {
+                metarClient.fetchNearbyMetars(
+                    lat = location.lat,
+                    lon = location.lon,
+                    maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
+                )
+            }.getOrDefault(emptyList())
+        }
+        val streetDef = async {
+            runCatching { sensorCommunityClient.fetchStreetCluster(location.lat, location.lon) }
+                .getOrNull()
+        }
+        val officialAqDef = async {
+            runCatching {
+                officialAqClient.fetchNearestOfficialAq(location.lat, location.lon, location.countryCode)
+            }.getOrNull()
+        }
+        val satRadDef = async {
+            runCatching { openMeteo.fetchSatelliteTotalRadiation(location.lat, location.lon) }
+                .getOrDefault(emptyList())
+        }
+        val dwdRadarDef = async {
+            if (BrightSkyClient.supportsDwdRadarGrid(location.lat, location.lon)) {
+                runCatching { brightSky.fetchRadarNowcast(location.lat, location.lon) }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+        }
+        val rainbowDef = async {
+            if (!rainbowKey.isNullOrBlank()) {
+                runCatching {
+                    val outcome = rainbowAiClient.fetch4hNowcast(location.lat, location.lon, rainbowKey)
+                    if (outcome.callsMade > 0) apiKeysStore.recordRainbowAiCalls(outcome.callsMade)
+                    outcome
+                }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val past24hOmDef = async {
+            runCatching { openMeteo.fetchPast24hAnalysis(location.lat, location.lon, location.elevationM) }
+                .getOrDefault(emptyList())
+        }
+        val past24hDwdDef = async {
+            if (isGermany) {
+                runCatching { brightSky.fetchPast24hSynopHistory(location.lat, location.lon) }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val past24hArpaDef = async {
+            if (isItaly) {
+                runCatching { fetchPast24hItalianArpaHistory(location) }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val past24hAlpineDef = async {
+            if (!isGermany && !isItaly) {
+                runCatching { fetchPast24hAlpineHistory(location) }.getOrNull()
+            } else {
+                null
+            }
+        }
+
+        val rawStations = buildList {
+            addAll(dwdDef.await())
+            addAll(arpaDef.await())
+            addAll(alpineDef.await())
+            addAll(metarDef.await())
+            streetDef.await()?.let { add(it) }
+        }.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
+        val stations = deduplicateColocatedStations(rawStations)
+
+        val satRad = satRadDef.await()
+        val offAq = officialAqDef.await()?.takeIf {
+            it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+        }
+        val liveRadar = dwdRadarDef.await()
+        val rainbowOutcome = rainbowDef.await()
+        val past24hOm = past24hOmDef.await()
+        val past24hStation = past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await()
+        val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations, nowSec)?.rateCPer100m
+
+        val (mergedPast24h, past24hSource, past24hObserved) = mergePast24hHistory(
+            location = location,
+            nowSec = nowSec,
+            omPoints = past24hOm,
+            stationTriple = past24hStation,
+            satRad = satRad,
+            liveLapseRateCPer100m = liveLapseRate,
+        )
+
+        if (stations.isEmpty() && satRad.isEmpty() && offAq == null && liveRadar.isEmpty() && mergedPast24h.isEmpty()) {
+            return@coroutineScope cached?.let {
+                runCatching { json.decodeFromString<RawLiveTelemetry>(it.telemetryJson) }.getOrNull()
+            }
+        }
+
+        val telemetry = RawLiveTelemetry(
+            fetchedAtEpochSec = nowSec,
+            stations = stations,
+            satelliteRadiation = satRad,
+            officialAqStation = offAq,
+            radarNowcast = liveRadar,
+            rainbowNowcast = rainbowOutcome?.points.orEmpty(),
+            rainbowIntensity = rainbowOutcome?.intensitySummary,
+            past24hPoints = mergedPast24h,
+            past24hSourceLabel = past24hSource,
+            past24hIsStationObserved = past24hObserved,
+        )
+        db.liveTelemetryCacheDao().upsert(
+            CachedLiveTelemetryEntity(
+                locationId = location.id,
+                fetchedAtEpochSec = nowSec,
+                telemetryJson = json.encodeToString(telemetry),
+            ),
+        )
+        telemetry
+    }
+
+    /**
+     * Merges co-located AIRPORT_METAR observations (within 1.2 km) onto the primary national
+     * weather station (DWD SYNOP, MeteoSwiss, GeoSphere AT, Italian ARPA) so airports never appear twice.
+     */
+    private fun deduplicateColocatedStations(stations: List<LiveStationReading>): List<LiveStationReading> {
+        val primaries = stations.filter { it.kind != LiveStationKind.AIRPORT_METAR }
+        val metars = stations.filter { it.kind == LiveStationKind.AIRPORT_METAR }
+        if (metars.isEmpty() || primaries.isEmpty()) return stations
+
+        val consumedMetarIds = HashSet<String>()
+        val enrichedPrimaries = primaries.map { prim ->
+            if (!prim.kind.isOfficialReference) return@map prim
+            val colocatedMetar = metars.firstOrNull { m ->
+                m.id !in consumedMetarIds &&
+                    CalibrationEngine.haversineKm(prim.lat, prim.lon, m.lat, m.lon) <= 1.2
+            } ?: return@map prim
+            consumedMetarIds += colocatedMetar.id
+            prim.copy(
+                cloudCeilingM = prim.cloudCeilingM ?: colocatedMetar.cloudCeilingM,
+                flightCategory = prim.flightCategory ?: colocatedMetar.flightCategory,
+                wxSummary = prim.wxSummary ?: colocatedMetar.wxSummary,
+            )
+        }
+        val remainingMetars = metars.filter { it.id !in consumedMetarIds }
+        return enrichedPrimaries + remainingMetars
+    }
+
+    private suspend fun fetchPast24hAlpineHistory(
+        location: SavedLocation,
+    ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
+        val (label, elevM, rawObs) = alpineStations.fetchHistoricalGroundTruth(
+            lat = location.lat,
+            lon = location.lon,
+            targetElevationM = location.elevationM,
+        ) ?: return null
+        if (rawObs.size < 6) return null
+        val points = rawObs.map { pt ->
+            val rh = pt.relativeHumidity2m ?: if (pt.temperature2m != null && pt.dewPoint2m != null) {
+                WeatherFusionEngine.relativeHumidityFromTempDewPoint(pt.temperature2m, pt.dewPoint2m)
+            } else null
+            Past24hHourlyPoint(
+                epochHour = pt.epochHour,
+                tempC = pt.temperature2m,
+                precipMm = pt.precipitationMm?.coerceAtLeast(0.0),
+                relativeHumidityPct = rh,
+                solarRadiationWm2 = pt.solarRadiationWm2?.coerceAtLeast(0.0),
+                windSpeedKmh = pt.windSpeed10mKmh,
+                windGustKmh = pt.windGusts10mKmh,
+            )
+        }
+        return Triple(label, elevM, points)
+    }
+
+    /**
+     * Pulls real hourly past-24h station observations from the best elevation-matched Italian ARPA station
+     * within 40 km (pinned station if configured, otherwise automatically selected from regional catalogs).
+     */
+    private suspend fun fetchPast24hItalianArpaHistory(
+        location: SavedLocation,
+    ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
+        val pinned = location.arpaStation?.let { st ->
+            val d = CalibrationEngine.haversineKm(location.lat, location.lon, st.lat, st.lon)
+            if (d <= StationConstants.MAX_STATION_DISTANCE_KM) st.copy(distanceKm = d) else null
+        }
+        val bestStation = pinned ?: italianArpa.discoverNearbyStations(
+            lat = location.lat,
+            lon = location.lon,
+            maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
+        ).minByOrNull {
+            CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM)
+        } ?: return null
+
+        val rawObs = italianArpa.fetchStationObservations(bestStation)
+        if (rawObs.size < 6) return null
+
+        val points = rawObs.map { pt ->
+            val rh = pt.relativeHumidity2m ?: if (pt.temperature2m != null && pt.dewPoint2m != null) {
+                WeatherFusionEngine.relativeHumidityFromTempDewPoint(pt.temperature2m, pt.dewPoint2m)
+            } else {
+                null
+            }
+            Past24hHourlyPoint(
+                epochHour = pt.epochHour,
+                tempC = pt.temperature2m,
+                precipMm = pt.precipitationMm?.coerceAtLeast(0.0),
+                relativeHumidityPct = rh,
+                solarRadiationWm2 = pt.solarRadiationWm2?.coerceAtLeast(0.0),
+                windSpeedKmh = pt.windSpeed10mKmh,
+                windGustKmh = pt.windGusts10mKmh,
+            )
+        }
+        val label = "${bestStation.network.label} · ${bestStation.name} (${"%.1f".format(Locale.US, bestStation.distanceKm)} km)"
+        return Triple(label, bestStation.elevationM, points)
+    }
+
+    private fun mergePast24hHistory(
+        location: SavedLocation,
+        nowSec: Long,
+        omPoints: List<Past24hHourlyPoint>,
+        stationTriple: Triple<String?, Double?, List<Past24hHourlyPoint>>?,
+        satRad: List<com.millibar.app.domain.model.SatelliteRadiationPoint>,
+        liveLapseRateCPer100m: Double? = null,
+    ): Triple<List<Past24hHourlyPoint>, String?, Boolean> {
+        val nowHour = (nowSec / 3600L) * 3600L
+        val cutoffHour = nowHour - 24 * 3600L
+        val omByHour = omPoints.filter { it.epochHour in cutoffHour..nowHour }.associateBy { it.epochHour }
+        val stationList = stationTriple?.third.orEmpty().filter { it.epochHour in cutoffHour..nowHour }
+        val stationByHour = stationList.associateBy { it.epochHour }
+        val satByHour = satRad.filter { it.epochHour in cutoffHour..nowHour }.associate { it.epochHour to it.shortwaveWm2 }
+
+        val allHours = (omByHour.keys + stationByHour.keys).distinct().sorted().takeLast(25)
+        if (allHours.isEmpty()) return Triple(emptyList(), null, false)
+
+        val useStation = stationByHour.size >= 8
+        val stElev = stationTriple?.second
+        val adjustElev = useStation && stElev != null && abs(stElev - location.elevationM) > 20.0
+        val effectiveLapse = liveLapseRateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
+
+        val merged = allHours.map { h ->
+            val d = if (useStation) stationByHour[h] else null
+            val o = omByHour[h]
+            val sat = satByHour[h]
+            val dTemp = d?.tempC?.let { t ->
+                if (adjustElev) {
+                    CalibrationEngine.adjustTempWithLapseRate(t, stElev!!, location.elevationM, effectiveLapse)
+                } else {
+                    t
+                }
+            }
+            Past24hHourlyPoint(
+                epochHour = h,
+                tempC = dTemp ?: o?.tempC,
+                precipMm = d?.precipMm ?: o?.precipMm,
+                relativeHumidityPct = d?.relativeHumidityPct ?: o?.relativeHumidityPct,
+                solarRadiationWm2 = d?.solarRadiationWm2 ?: sat ?: o?.solarRadiationWm2,
+                windSpeedKmh = d?.windSpeedKmh ?: o?.windSpeedKmh,
+                windGustKmh = d?.windGustKmh ?: o?.windGustKmh,
+            )
+        }
+
+        val hasSatCoverage = satByHour.keys.any { it in allHours }
+        val stationHasSolar = useStation && stationList.any { it.solarRadiationWm2 != null }
+        val sourceLabel = when {
+            useStation && !stationHasSolar && hasSatCoverage ->
+                "${stationTriple?.first ?: "Ground Station"} · Meteosat Solar"
+            useStation -> stationTriple?.first ?: "Ground Station"
+            hasSatCoverage -> "Open-Meteo Analysis · Meteosat Sat Solar"
+            else -> "Open-Meteo High-Res Analysis"
+        }
+        return Triple(merged, sourceLabel, useStation)
+    }
+
+    private fun promoteOfficialStationToCurrentObs(
+        telemetry: RawLiveTelemetry?,
+        targetElevationM: Double,
+    ): CurrentObservation? {
+        val st = telemetry?.stations.orEmpty()
+            .filter {
+                it.kind.isOfficialReference &&
+                    it.temperatureC != null &&
+                    it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+            }
+            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, targetElevationM) }
+            ?: return null
+        return CurrentObservation(
+            sourceLabel = st.kind.badge,
+            stationName = st.name,
+            stationDistanceKm = st.distanceKm,
+            stationElevationM = st.elevationM,
+            observedAtEpochSec = st.observedAtEpochSec,
+            temperatureC = st.temperatureC ?: return null,
+            dewPointC = st.dewPointC,
+            relativeHumidityPct = st.relativeHumidityPct,
+            windSpeedKmh = st.windSpeedKmh,
+            windDirectionDeg = st.windDirectionDeg,
+            windGustKmh = st.windGustKmh,
+            pressureMslHpa = st.pressureMslHpa,
+        )
+    }
+
+    private suspend fun fetchAndCacheRemote(
+        location: SavedLocation,
+        nowSec: Long,
+        existingTerrainHorizon: TerrainHorizonProfile? = null,
+    ): CachedForecastEntity? = coroutineScope {
+        val region = location.regionTag
+        val omModelIds = RegionResolver.openMeteoModelsFor(region, location.lat, location.lon)
+        val isGermany = RegionResolver.supportsBrightSky(region)
+        val googleKey = if (apiKeysStore.hasGoogleQuotaRemaining(2)) apiKeysStore.getGoogleWeatherKey() else null
+
+        val omForecastDef = async {
+            openMeteo.fetchMultiModelForecast(
+                lat = location.lat,
+                lon = location.lon,
+                models = omModelIds,
+                forecastDays = 10,
+                elevationM = location.elevationM,
+            )
+        }
+        val minutely15Def = async {
+            runCatching {
+                openMeteo.fetchMinutely15Nowcast(location.lat, location.lon, omModelIds, location.elevationM)
+            }.getOrDefault(emptyList())
+        }
+        val previousRunsDef = async {
+            runCatching {
+                openMeteo.fetchPreviousRunsTrend(location.lat, location.lon, forecastDays = 5, elevationM = location.elevationM)
+            }.getOrNull()
+        }
+        val regionalAlpineDef = async {
+            runCatching { regionalAlpineClient.fetchRegionalContext(location) }.getOrNull()
+        }
+        // Sample 30 m Copernicus DEM 360° horizon ring AT MOST ONCE per city and persist in RawRegionalContext
+        val terrainHorizonDef = async {
+            existingTerrainHorizon ?: runCatching {
+                openMeteo.fetchTerrainHorizonProfile(location.lat, location.lon, location.elevationM)
+            }.getOrNull()
+        }
+        val googleDef = async {
+            if (!googleKey.isNullOrBlank()) {
+                runCatching {
+                    val outcome = googleWeatherClient.fetchHourlyBenchmark(location.lat, location.lon, googleKey, maxPages = 2)
+                    if (outcome.callsMade > 0) apiKeysStore.recordGoogleWeatherCalls(outcome.callsMade)
+                    outcome.summary
+                }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val ensembleDef = async {
+            runCatching {
+                openMeteo.fetchEnsembleSpread(location.lat, location.lon, forecastDays = 10, elevationM = location.elevationM)
+            }.getOrDefault(emptyMap())
+        }
+        val aqDef = async {
+            runCatching { openMeteo.fetchAirQuality(location.lat, location.lon) }.getOrNull()
+        }
+        val bsObsDef = async {
+            if (isGermany) runCatching { brightSky.fetchCurrentObservation(location.lat, location.lon) }.getOrNull()
+            else null
+        }
+        val bsMosmixDef = async {
+            if (isGermany) runCatching { brightSky.fetchMosmixForecast(location.lat, location.lon) }.getOrNull()
+            else null
+        }
+        val bsAlertsDef = async {
+            if (isGermany) runCatching { brightSky.fetchAlerts(location.lat, location.lon) }.getOrDefault(emptyList())
+            else emptyList()
+        }
+        val maAlertsDef = async {
+            runCatching {
+                meteoAlarm.fetchAlerts(
+                    countryCode = location.countryCode,
+                    adminRegion = location.adminRegion,
+                    cityName = location.name,
+                    elevationM = location.elevationM,
+                )
+            }.getOrDefault(emptyList())
+        }
+
+        val models = buildList {
+            addAll(omForecastDef.await())
+            bsMosmixDef.await()?.let { add(it) }
+        }
+        if (models.isEmpty()) return@coroutineScope null
+
+        val alerts = (bsAlertsDef.await() + maAlertsDef.await())
+            .distinctBy { it.event.lowercase() + "|" + it.severity.lowercase() }
+
+        val terrainHorizon = terrainHorizonDef.await()
+        val googleBenchmark = googleDef.await()
+        val baseRegional = regionalAlpineDef.await()
+        val mergedRegional = when {
+            baseRegional != null -> baseRegional.copy(
+                terrainHorizon = terrainHorizon ?: baseRegional.terrainHorizon,
+                googleBenchmark = googleBenchmark,
+            )
+            terrainHorizon != null || googleBenchmark != null -> RawRegionalContext(
+                fetchedAtEpochSec = nowSec,
+                terrainHorizon = terrainHorizon,
+                googleBenchmark = googleBenchmark,
+            )
+            else -> null
+        }
+
+        // DWD 5-min radar nowcast is fetched in getOrFetchLiveTelemetry (15-min TTL) so we never double-request it
+        val entity = CachedForecastEntity(
+            locationId = location.id,
+            fetchedAtEpochSec = nowSec,
+            rawModelsJson = json.encodeToString(models),
+            ensembleJson = json.encodeToString(ensembleDef.await()),
+            currentObsJson = bsObsDef.await()?.let { json.encodeToString(it) },
+            alertsJson = json.encodeToString(alerts),
+            radarJson = "[]",
+            airQualityJson = aqDef.await()?.let { json.encodeToString(it) },
+            minutely15Json = json.encodeToString(minutely15Def.await()),
+            previousRunsJson = previousRunsDef.await()?.let { json.encodeToString(it) },
+            regionalContextJson = mergedRegional?.let { json.encodeToString(it) },
+        )
+        db.forecastCacheDao().upsert(entity)
+
+        // Capture +24h/+48h snapshots for fusion models + independent Google Weather benchmark scoring
+        val modelsForVerification = if (googleBenchmark != null && googleBenchmark.hourlyPoints.isNotEmpty()) {
+            models + RawModelForecast(
+                modelId = ModelId.GOOGLE_WEATHER,
+                fetchedAtEpochSec = googleBenchmark.fetchedAtEpochSec,
+                points = googleBenchmark.hourlyPoints,
+            )
+        } else {
+            models
+        }
+        captureVerificationSnapshots(location.id, modelsForVerification, nowSec)
+        entity
+    }
+
+    /**
+     * Offline fallback for dProg/dt trends using Millibar's own local SQLite forecast_snapshots
+     * captured during prior 24h/48h refreshes when Open-Meteo Previous Runs is unreachable.
+     */
+    private suspend fun buildPreviousRunsFromLocalSnapshots(
+        locationId: Long,
+        nowSec: Long,
+        rawModels: List<RawModelForecast>,
+    ): RawPreviousRunsSeries? {
+        val currentHour = (nowSec / 3600L) * 3600L
+        val snaps = db.snapshotDao().getFutureSnapshots(locationId, currentHour)
+            .filter { (nowSec - it.issuedAtEpochSec) >= 12 * 3600L }
+        if (snaps.isEmpty()) return null
+
+        val snapsByHour = snaps.groupBy { it.targetEpochHour }
+        val pts = snapsByHour.entries.sortedBy { it.key }.mapNotNull { (hour, rows) ->
+            val curTemps = rawModels.filter { !it.modelId.isBenchmarkOnly }.mapNotNull { m ->
+                m.points.firstOrNull { it.epochHour == hour }?.temperature2m
+            }
+            val prevTemps = rows.filter { it.modelId != ModelId.GOOGLE_WEATHER.name }.mapNotNull { it.temp2m }
+            if (curTemps.isEmpty() || prevTemps.isEmpty()) return@mapNotNull null
+            val curRain = rawModels.filter { !it.modelId.isBenchmarkOnly }.mapNotNull { m ->
+                m.points.firstOrNull { it.epochHour == hour }?.precipitationMm
+            }.takeIf { it.isNotEmpty() }?.average()
+            val prevRain = rows.filter { it.modelId != ModelId.GOOGLE_WEATHER.name }.mapNotNull { it.precipMm }
+                .takeIf { it.isNotEmpty() }?.average()
+
+            PreviousRunHourlyPoint(
+                epochHour = hour,
+                currentTempC = curTemps.average(),
+                prev24hTempC = prevTemps.average(),
+                currentPrecipMm = curRain,
+                prev24hPrecipMm = prevRain,
+            )
+        }
+        return if (pts.size < 4) null
+        else RawPreviousRunsSeries(
+            fetchedAtEpochSec = nowSec,
+            sourceLabel = "Local SQLite Snapshot History",
+            points = pts,
+        )
+    }
+
+    suspend fun captureVerificationSnapshots(
+        locationId: Long,
+        models: List<RawModelForecast>,
+        nowEpochSec: Long,
+    ) {
+        val currentHour = (nowEpochSec / 3600L) * 3600L
+        val snapshots = mutableListOf<ForecastSnapshotEntity>()
+        val targetOffsets = listOf(24, 48)
+
+        for (model in models) {
+            val byHour = model.points.associateBy { it.epochHour }
+            for (lead in targetOffsets) {
+                val baseTarget = currentHour + lead * 3600L
+                val candidateHours = (-2..2).map { baseTarget + it * 3600L }
+                for (h in candidateHours) {
+                    val hourOfDayUtc = ((h / 3600L) % 24L).toInt()
+                    if (hourOfDayUtc % 6 != 0) continue
+                    val pt = byHour[h] ?: continue
+                    snapshots += ForecastSnapshotEntity(
+                        locationId = locationId,
+                        modelId = model.modelId.name,
+                        issuedAtEpochSec = nowEpochSec,
+                        targetEpochHour = h,
+                        leadBucketHours = lead,
+                        temp2m = pt.temperature2m,
+                        dewPoint2m = pt.dewPoint2m,
+                        windSpeed10m = pt.windSpeed10mKmh,
+                        windGust10m = pt.windGusts10mKmh,
+                        precipMm = pt.precipitationMm,
+                        solarRadWm2 = pt.solarRadiationWm2,
+                        verified = false,
+                    )
+                }
+            }
+        }
+        if (snapshots.isNotEmpty()) {
+            db.snapshotDao().insertAllIgnore(snapshots)
+        }
+    }
+
+    /**
+     * Opportunistic zero-background verification triggered silently on foreground app open/refresh:
+     * runs at most once every 6 hours per city when matured +24h/+48h snapshots are ready.
+     */
+    suspend fun maybeRunOpportunisticVerification(locationId: Long): VerificationReport? {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val nowHour = (nowSec / 3600L) * 3600L
+        val maturedCount = db.snapshotDao().countMaturedUnverified(locationId, nowHour - 3600L)
+        if (maturedCount <= 0) return null
+        val lastVer = db.calibrationDao().getLastVerifiedEpochSec(locationId) ?: 0L
+        if ((nowSec - lastVer) < 6 * 3600L) return null
+        return runVerificationCycle(locationId)
+    }
+
+    suspend fun runVerificationCycle(locationId: Long): VerificationReport {
+        val locEntity = db.locationDao().getById(locationId)
+            ?: return VerificationReport(0, 0, "Unknown", 0)
+        val location = locEntity.toDomain(json)
+        val nowSec = System.currentTimeMillis() / 1000L
+        val nowHour = (nowSec / 3600L) * 3600L
+
+        val cachedHorizon = db.forecastCacheDao().get(locationId)?.regionalContextJson?.let {
+            runCatching { json.decodeFromString<RawRegionalContext>(it) }.getOrNull()?.terrainHorizon
+        }
+
+        val (gtSourceLabel, gtElevM, obsPoints) = fetchGroundTruthForLocation(location)
+        val obsEntities = obsPoints.map { pt ->
+            ObservedGroundTruthEntity(
+                locationId = locationId,
+                epochHour = pt.epochHour,
+                sourceType = gtSourceLabel,
+                stationElevationM = gtElevM,
+                temp2m = pt.temperature2m,
+                dewPoint2m = pt.dewPoint2m,
+                windSpeed10m = pt.windSpeed10mKmh,
+                windGust10m = pt.windGusts10mKmh,
+                precipMm = pt.precipitationMm,
+                solarRadWm2 = pt.solarRadiationWm2,
+                recordedAtEpochSec = nowSec,
+            )
+        }
+        if (obsEntities.isNotEmpty()) {
+            db.groundTruthDao().upsertAll(obsEntities)
+        }
+
+        val minTarget = nowHour - 7 * 24 * 3600L
+        val maxTarget = nowHour - 3600L
+        val matured = db.snapshotDao().getMaturedUnverified(locationId, minTarget, maxTarget)
+        val gtByHour = db.groundTruthDao().getRange(locationId, minTarget, maxTarget)
+            .associateBy { it.epochHour }
+
+        val calMap = loadCalibrationMap(locationId).toMutableMap()
+        val diurnalMap = loadDiurnalTempCalibrationMap(locationId).toMutableMap()
+        var verifiedCount = 0
+
+        for (snap in matured) {
+            val gt = gtByHour[snap.targetEpochHour] ?: continue
+            val modelId = runCatching { ModelId.valueOf(snap.modelId) }.getOrNull() ?: continue
+
+            // Account for local 3D mountain horizon ridge blocking when classifying Day vs. Night bias
+            val (sunElev, sunAz) = AstronomyEngine.solarPositionAt(location.lat, location.lon, snap.targetEpochHour)
+            val blockDeg = cachedHorizon?.horizonAnglesDeg
+                ?.takeIf { it.size >= 8 }
+                ?.let { AstronomyEngine.interpolateHorizonAngle(it, sunAz) }
+                ?: 0.0
+            val isDaySnap = sunElev > blockDeg
+
+            // Inversion-safe temperature adjustment: reject > 250 m altitude gap for temperature calibration
+            // so mountain-pass stations never corrupt valley cold-pool EWMA bias with -0.65°C/100m
+            val observedTemp = gt.temp2m?.let { t ->
+                val stElev = gt.stationElevationM
+                when {
+                    stElev == null || abs(stElev - location.elevationM) <= 15.0 -> t
+                    abs(stElev - location.elevationM) > 250.0 -> null
+                    else -> {
+                        val lapseRate = if (isDaySnap) {
+                            CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
+                        } else {
+                            -0.30 // Damped nocturnal boundary-layer lapse rate
+                        }
+                        CalibrationEngine.adjustTempWithLapseRate(t, stElev, location.elevationM, lapseRate)
+                    }
+                }
+            }
+
+            updateMetric(calMap, modelId, WeatherVariable.TEMPERATURE, snap.temp2m, observedTemp)
+            if (snap.temp2m != null && observedTemp != null) {
+                val dKey = modelId to isDaySnap
+                diurnalMap[dKey] = CalibrationEngine.updateRecord(
+                    existing = diurnalMap[dKey],
+                    modelId = modelId,
+                    variable = WeatherVariable.TEMPERATURE,
+                    predicted = snap.temp2m,
+                    observed = observedTemp,
+                )
+            }
+            updateMetric(calMap, modelId, WeatherVariable.DEW_POINT, snap.dewPoint2m, gt.dewPoint2m)
+            updateMetric(calMap, modelId, WeatherVariable.WIND_SPEED, snap.windSpeed10m, gt.windSpeed10m)
+            updateMetric(calMap, modelId, WeatherVariable.WIND_GUSTS, snap.windGust10m, gt.windGust10m)
+            updateMetric(calMap, modelId, WeatherVariable.PRECIPITATION, snap.precipMm, gt.precipMm)
+            updateMetric(calMap, modelId, WeatherVariable.SOLAR_RADIATION, snap.solarRadWm2, gt.solarRadWm2)
+
+            db.snapshotDao().markVerified(
+                locationId = snap.locationId,
+                modelId = snap.modelId,
+                targetEpochHour = snap.targetEpochHour,
+                leadBucketHours = snap.leadBucketHours,
+            )
+            verifiedCount++
+        }
+
+        if (verifiedCount > 0) {
+            val overallEntities = calMap.values.map { rec ->
+                ModelCalibrationEntity(
+                    locationId = locationId,
+                    modelId = rec.modelId.name,
+                    variable = rec.variable.name,
+                    sampleCount = rec.sampleCount,
+                    ewmaBias = rec.ewmaBias,
+                    ewmaMae = rec.ewmaMae,
+                    ewmaRmseSq = rec.ewmaRmseSq,
+                    lastVerifiedEpochSec = nowSec,
+                )
+            }
+            val diurnalEntities = diurnalMap.entries.map { (key, rec) ->
+                val (modelId, isDay) = key
+                ModelCalibrationEntity(
+                    locationId = locationId,
+                    modelId = modelId.name,
+                    variable = if (isDay) CalibrationEngine.DIURNAL_TEMP_DAY_KEY else CalibrationEngine.DIURNAL_TEMP_NIGHT_KEY,
+                    sampleCount = rec.sampleCount,
+                    ewmaBias = rec.ewmaBias,
+                    ewmaMae = rec.ewmaMae,
+                    ewmaRmseSq = rec.ewmaRmseSq,
+                    lastVerifiedEpochSec = nowSec,
+                )
+            }
+            db.calibrationDao().upsertAll(overallEntities + diurnalEntities)
+        }
+
+        val cutoff = nowHour - 45L * 24L * 3600L
+        db.snapshotDao().pruneOlderThan(cutoff)
+        db.groundTruthDao().pruneOlderThan(cutoff)
+
+        val pending = db.snapshotDao().countPending(locationId)
+        return VerificationReport(
+            newlyVerifiedSnapshots = verifiedCount,
+            pendingSnapshots = pending,
+            groundTruthLabel = gtSourceLabel,
+            observationsStored = obsEntities.size,
+        )
+    }
+
+    /**
+     * Used ONLY if the user explicitly opts in to 24h Wi-Fi background calibration sync:
+     * captures lightweight keyless Open-Meteo + MOSMIX snapshots and runs verification with ZERO BYOK API calls.
+     */
+    suspend fun runVerificationForAllLocations() {
+        val locs = db.locationDao().getAll()
+        val nowSec = System.currentTimeMillis() / 1000L
+        for (entity in locs) {
+            runCatching {
+                val loc = entity.toDomain(json)
+                val omIds = RegionResolver.openMeteoModelsFor(loc.regionTag, loc.lat, loc.lon)
+                val omModels = openMeteo.fetchMultiModelForecast(
+                    lat = loc.lat,
+                    lon = loc.lon,
+                    models = omIds,
+                    forecastDays = 3,
+                    elevationM = loc.elevationM,
+                )
+                val mosmix = if (RegionResolver.supportsBrightSky(loc.regionTag)) {
+                    runCatching { brightSky.fetchMosmixForecast(loc.lat, loc.lon) }.getOrNull()
+                } else null
+                val models = if (mosmix != null) omModels + mosmix else omModels
+                if (models.isNotEmpty()) {
+                    captureVerificationSnapshots(loc.id, models, nowSec)
+                }
+                runVerificationCycle(loc.id)
+            }
+        }
+    }
+
+    private suspend fun fetchGroundTruthForLocation(
+        location: SavedLocation,
+    ): Triple<String, Double?, List<RawHourlyPoint>> {
+        when (location.groundTruthType) {
+            GroundTruthSourceType.DWD_SYNOP -> {
+                val (elev, synop) = brightSky.fetchPastSynopGroundTruth(location.lat, location.lon)
+                if (synop.isNotEmpty()) {
+                    return Triple("DWD SYNOP (Bright Sky)", elev, synop)
+                }
+            }
+
+            GroundTruthSourceType.ARPA_LOMBARDIA,
+            GroundTruthSourceType.ARPA_ALTO_ADIGE,
+            GroundTruthSourceType.ARPA_TRENTINO,
+            GroundTruthSourceType.ARPA_METEO3R,
+            GroundTruthSourceType.ARPA_VENETO,
+            -> {
+                val st = location.arpaStation
+                if (st != null) {
+                    val arpaObs = italianArpa.fetchStationObservations(st)
+                    if (arpaObs.isNotEmpty()) {
+                        return Triple("${st.network.label}: ${st.name}", st.elevationM, arpaObs)
+                    }
+                }
+            }
+
+            GroundTruthSourceType.AUTO_DEFAULT -> {
+                if (RegionResolver.supportsBrightSky(location.regionTag)) {
+                    val (elev, synop) = brightSky.fetchPastSynopGroundTruth(location.lat, location.lon)
+                    if (synop.isNotEmpty() && (elev == null || abs(elev - location.elevationM) <= 250.0)) {
+                        return Triple("DWD SYNOP (Bright Sky)", elev, synop)
+                    }
+                } else if (RegionResolver.isItaly(location.regionTag)) {
+                    val candidate = location.arpaStation ?: runCatching {
+                        italianArpa.discoverNearbyStations(
+                            lat = location.lat,
+                            lon = location.lon,
+                            maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
+                        ).filter { abs(it.elevationM - location.elevationM) <= 250.0 }
+                            .minByOrNull {
+                                CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM)
+                            }
+                    }.getOrNull()
+                    if (candidate != null) {
+                        val arpaObs = runCatching { italianArpa.fetchStationObservations(candidate) }.getOrDefault(emptyList())
+                        if (arpaObs.size >= 6) {
+                            return Triple("${candidate.network.label}: ${candidate.name}", candidate.elevationM, arpaObs)
+                        }
+                    }
+                } else {
+                    val alpineGt = runCatching {
+                        alpineStations.fetchHistoricalGroundTruth(location.lat, location.lon, location.elevationM)
+                    }.getOrNull()
+                    if (alpineGt != null && alpineGt.third.size >= 6 &&
+                        (alpineGt.second == null || abs(alpineGt.second!! - location.elevationM) <= 250.0)
+                    ) {
+                        return alpineGt
+                    }
+                }
+            }
+
+            GroundTruthSourceType.OPEN_METEO_ANALYSIS -> Unit
+        }
+
+        val analysis = openMeteo.fetchPastAnalysisGroundTruth(location.lat, location.lon, location.elevationM)
+        return Triple("Open-Meteo High-Res Analysis", location.elevationM, analysis)
+    }
+
+    fun describeGroundTruth(location: SavedLocation): String = when (location.groundTruthType) {
+        GroundTruthSourceType.AUTO_DEFAULT -> {
+            val cc = location.countryCode.uppercase()
+            when {
+                RegionResolver.supportsBrightSky(location.regionTag) ->
+                    tr("Auto · DWD SYNOP Station", "Auto · DWD-SYNOP-Station", "Auto · Stazione DWD SYNOP")
+                location.arpaStation != null -> "Auto · ${location.arpaStation.name} (${location.arpaStation.province})"
+                RegionResolver.isItaly(location.regionTag) ->
+                    tr("Auto · Regional ARPA / High-Res Analysis", "Auto · Regionale ARPA / Analyse", "Auto · ARPA Regionale / Analisi HD")
+                cc == "CH" || cc == "LI" -> "Auto · MeteoSwiss SwissMetNet"
+                cc == "AT" -> "Auto · GeoSphere Austria TAWES"
+                else -> tr("Auto · Open-Meteo High-Res Analysis", "Auto · Open-Meteo Analyse", "Auto · Analisi Open-Meteo")
+            }
+        }
+        GroundTruthSourceType.OPEN_METEO_ANALYSIS ->
+            tr("Open-Meteo High-Res Analysis", "Open-Meteo Hochauflösende Analyse", "Analisi ad alta risoluzione Open-Meteo")
+        GroundTruthSourceType.DWD_SYNOP ->
+            tr("DWD SYNOP Station", "DWD-SYNOP-Station", "Stazione DWD SYNOP")
+        GroundTruthSourceType.ARPA_LOMBARDIA,
+        GroundTruthSourceType.ARPA_ALTO_ADIGE,
+        GroundTruthSourceType.ARPA_TRENTINO,
+        GroundTruthSourceType.ARPA_METEO3R,
+        GroundTruthSourceType.ARPA_VENETO,
+        -> {
+            location.arpaStation?.let { "${it.name} (${it.province})" } ?: location.groundTruthType.label
+        }
+    }
+
+    /**
+     * Exports all saved cities, 21-day EWMA calibration statistics, queued snapshots, ground-truth rows,
+     * and (optionally) personal API keys into a PBKDF2-HMAC-SHA256 + AES-256-GCM encrypted .mbar payload.
+     */
+    suspend fun exportEncryptedBackup(
+        passphrase: String,
+        includeApiKeys: Boolean,
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val locEntities = db.locationDao().getAll()
+            val domainLocations = locEntities.map { it.toDomain(json).copy(id = 0) }
+
+            val calRows = mutableListOf<BackupCalibrationRow>()
+            val snapRows = mutableListOf<BackupSnapshotRow>()
+            val gtRows = mutableListOf<BackupGroundTruthRow>()
+
+            locEntities.forEachIndexed { index, locEntity ->
+                val locId = locEntity.id
+                db.calibrationDao().getForLocation(locId).forEach { c ->
+                    calRows += BackupCalibrationRow(
+                        locationIndex = index,
+                        modelId = c.modelId,
+                        variable = c.variable,
+                        sampleCount = c.sampleCount,
+                        ewmaBias = c.ewmaBias,
+                        ewmaMae = c.ewmaMae,
+                        ewmaRmseSq = c.ewmaRmseSq,
+                        lastVerifiedEpochSec = c.lastVerifiedEpochSec,
+                    )
+                }
+                db.snapshotDao().getAllForLocation(locId).forEach { s ->
+                    snapRows += BackupSnapshotRow(
+                        locationIndex = index,
+                        modelId = s.modelId,
+                        issuedAtEpochSec = s.issuedAtEpochSec,
+                        targetEpochHour = s.targetEpochHour,
+                        leadBucketHours = s.leadBucketHours,
+                        temp2m = s.temp2m,
+                        dewPoint2m = s.dewPoint2m,
+                        windSpeed10m = s.windSpeed10m,
+                        windGust10m = s.windGust10m,
+                        precipMm = s.precipMm,
+                        solarRadWm2 = s.solarRadWm2,
+                        verified = s.verified,
+                    )
+                }
+                db.groundTruthDao().getAllForLocation(locId).forEach { g ->
+                    gtRows += BackupGroundTruthRow(
+                        locationIndex = index,
+                        epochHour = g.epochHour,
+                        sourceType = g.sourceType,
+                        stationElevationM = g.stationElevationM,
+                        temp2m = g.temp2m,
+                        dewPoint2m = g.dewPoint2m,
+                        windSpeed10m = g.windSpeed10m,
+                        windGust10m = g.windGust10m,
+                        precipMm = g.precipMm,
+                        solarRadWm2 = g.solarRadWm2,
+                        recordedAtEpochSec = g.recordedAtEpochSec,
+                    )
+                }
+            }
+
+            val cfg = apiKeysStore.currentSnapshot()
+            val (rawGoogle, rawRainbow) = if (includeApiKeys) {
+                apiKeysStore.peekRawKeysForBackup()
+            } else {
+                null to null
+            }
+
+            val payload = MillibarBackupPayload(
+                formatVersion = 1,
+                exportedAtEpochSec = nowSec,
+                locations = domainLocations,
+                calibrationRows = calRows,
+                snapshotRows = snapRows,
+                groundTruthRows = gtRows,
+                includedApiKeys = includeApiKeys,
+                googleWeatherKey = rawGoogle,
+                googleWeatherEnabled = cfg.googleWeatherEnabled,
+                googleMonthlyCap = cfg.googleMonthlyCap,
+                rainbowAiKey = rawRainbow,
+                rainbowAiEnabled = cfg.rainbowAiEnabled,
+                rainbowMapTilesEnabled = cfg.rainbowMapTilesEnabled,
+                rainbowMonthlyCap = cfg.rainbowMonthlyCap,
+                backgroundSyncEnabled = cfg.backgroundSyncEnabled,
+                languagePrefCode = cfg.languagePref.code,
+                autoCheckUpdates = cfg.autoCheckUpdates,
+            )
+
+            EncryptedBackupManager.encryptPayload(payload, passphrase, json)
+        }
+    }
+
+    /**
+     * Decrypts and atomically restores a .mbar backup file into SQLite and Android Keystore.
+     */
+    suspend fun importEncryptedBackup(
+        encryptedBytes: ByteArray,
+        passphrase: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = EncryptedBackupManager.decryptPayload(encryptedBytes, passphrase, json)
+            require(payload.locations.isNotEmpty()) {
+                tr(
+                    "Backup contains no saved locations.",
+                    "Das Backup enthält keine gespeicherten Orte.",
+                    "Il backup non contiene località salvate.",
+                )
+            }
+
+            val newIdByIndex = HashMap<Int, Long>()
+            db.withTransaction {
+                db.forecastCacheDao().deleteAll()
+                db.liveTelemetryCacheDao().deleteAll()
+                db.calibrationDao().deleteAll()
+                db.snapshotDao().deleteAll()
+                db.groundTruthDao().deleteAll()
+                db.locationDao().deleteAll()
+
+                payload.locations.forEachIndexed { idx, loc ->
+                    val insertedId = db.locationDao().insert(
+                        SavedLocationEntity.fromDomain(loc.copy(id = 0), json),
+                    )
+                    newIdByIndex[idx] = insertedId
+                }
+
+                val calEntities = payload.calibrationRows.mapNotNull { row ->
+                    val locId = newIdByIndex[row.locationIndex] ?: return@mapNotNull null
+                    ModelCalibrationEntity(
+                        locationId = locId,
+                        modelId = row.modelId,
+                        variable = row.variable,
+                        sampleCount = row.sampleCount,
+                        ewmaBias = row.ewmaBias,
+                        ewmaMae = row.ewmaMae,
+                        ewmaRmseSq = row.ewmaRmseSq,
+                        lastVerifiedEpochSec = row.lastVerifiedEpochSec,
+                    )
+                }
+                if (calEntities.isNotEmpty()) db.calibrationDao().upsertAll(calEntities)
+
+                val snapEntities = payload.snapshotRows.mapNotNull { row ->
+                    val locId = newIdByIndex[row.locationIndex] ?: return@mapNotNull null
+                    ForecastSnapshotEntity(
+                        locationId = locId,
+                        modelId = row.modelId,
+                        issuedAtEpochSec = row.issuedAtEpochSec,
+                        targetEpochHour = row.targetEpochHour,
+                        leadBucketHours = row.leadBucketHours,
+                        temp2m = row.temp2m,
+                        dewPoint2m = row.dewPoint2m,
+                        windSpeed10m = row.windSpeed10m,
+                        windGust10m = row.windGust10m,
+                        precipMm = row.precipMm,
+                        solarRadWm2 = row.solarRadWm2,
+                        verified = row.verified,
+                    )
+                }
+                if (snapEntities.isNotEmpty()) db.snapshotDao().upsertAll(snapEntities)
+
+                val gtEntities = payload.groundTruthRows.mapNotNull { row ->
+                    val locId = newIdByIndex[row.locationIndex] ?: return@mapNotNull null
+                    ObservedGroundTruthEntity(
+                        locationId = locId,
+                        epochHour = row.epochHour,
+                        sourceType = row.sourceType,
+                        stationElevationM = row.stationElevationM,
+                        temp2m = row.temp2m,
+                        dewPoint2m = row.dewPoint2m,
+                        windSpeed10m = row.windSpeed10m,
+                        windGust10m = row.windGust10m,
+                        precipMm = row.precipMm,
+                        solarRadWm2 = row.solarRadWm2,
+                        recordedAtEpochSec = row.recordedAtEpochSec,
+                    )
+                }
+                if (gtEntities.isNotEmpty()) db.groundTruthDao().upsertAll(gtEntities)
+            }
+
+            if (payload.includedApiKeys) {
+                payload.googleWeatherKey?.takeIf { it.isNotBlank() }?.let {
+                    apiKeysStore.saveGoogleWeatherKey(it)
+                    apiKeysStore.setGoogleWeatherEnabled(payload.googleWeatherEnabled)
+                }
+                apiKeysStore.setGoogleMonthlyCap(payload.googleMonthlyCap)
+                payload.rainbowAiKey?.takeIf { it.isNotBlank() }?.let {
+                    apiKeysStore.saveRainbowAiKey(it)
+                    apiKeysStore.setRainbowAiEnabled(payload.rainbowAiEnabled)
+                    apiKeysStore.setRainbowMapTilesEnabled(payload.rainbowMapTilesEnabled)
+                }
+                apiKeysStore.setRainbowMonthlyCap(payload.rainbowMonthlyCap)
+            }
+            apiKeysStore.setLanguagePref(AppLanguagePref.fromCode(payload.languagePrefCode))
+            apiKeysStore.setAutoCheckUpdates(payload.autoCheckUpdates)
+            setBackgroundSyncEnabled(payload.backgroundSyncEnabled)
+
+            tr(
+                buildString {
+                    append("Restored ${payload.locations.size} cities")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} calibration records")
+                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} snapshots")
+                    if (payload.includedApiKeys) append(" & API settings")
+                    append(".")
+                },
+                buildString {
+                    append("${payload.locations.size} Orte")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} Kalibrierungswerte")
+                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} Snapshots")
+                    if (payload.includedApiKeys) append(" & API-Einstellungen")
+                    append(" wiederhergestellt.")
+                },
+                buildString {
+                    append("Ripristinate ${payload.locations.size} località")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} calibrazioni")
+                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} snapshot")
+                    if (payload.includedApiKeys) append(" e impostazioni API")
+                    append(".")
+                },
+            )
+        }
+    }
+
+    private suspend fun loadCalibrationMap(
+        locationId: Long,
+    ): Map<Pair<ModelId, WeatherVariable>, CalibrationEngine.CalibrationRecord> {
+        return db.calibrationDao().getForLocation(locationId).mapNotNull { e ->
+            val m = runCatching { ModelId.valueOf(e.modelId) }.getOrNull() ?: return@mapNotNull null
+            val v = runCatching { WeatherVariable.valueOf(e.variable) }.getOrNull() ?: return@mapNotNull null
+            (m to v) to CalibrationEngine.CalibrationRecord(
+                modelId = m,
+                variable = v,
+                sampleCount = e.sampleCount,
+                ewmaBias = e.ewmaBias,
+                ewmaMae = e.ewmaMae,
+                ewmaRmseSq = e.ewmaRmseSq,
+            )
+        }.toMap()
+    }
+
+    private suspend fun loadDiurnalTempCalibrationMap(
+        locationId: Long,
+    ): Map<Pair<ModelId, Boolean>, CalibrationEngine.CalibrationRecord> {
+        return db.calibrationDao().getForLocation(locationId).mapNotNull { e ->
+            val isDay = when (e.variable) {
+                CalibrationEngine.DIURNAL_TEMP_DAY_KEY -> true
+                CalibrationEngine.DIURNAL_TEMP_NIGHT_KEY -> false
+                else -> return@mapNotNull null
+            }
+            val m = runCatching { ModelId.valueOf(e.modelId) }.getOrNull() ?: return@mapNotNull null
+            (m to isDay) to CalibrationEngine.CalibrationRecord(
+                modelId = m,
+                variable = WeatherVariable.TEMPERATURE,
+                sampleCount = e.sampleCount,
+                ewmaBias = e.ewmaBias,
+                ewmaMae = e.ewmaMae,
+                ewmaRmseSq = e.ewmaRmseSq,
+            )
+        }.toMap()
+    }
+
+    private fun updateMetric(
+        map: MutableMap<Pair<ModelId, WeatherVariable>, CalibrationEngine.CalibrationRecord>,
+        modelId: ModelId,
+        variable: WeatherVariable,
+        predicted: Double?,
+        observed: Double?,
+    ) {
+        if (predicted == null || observed == null) return
+        val key = modelId to variable
+        map[key] = CalibrationEngine.updateRecord(
+            existing = map[key],
+            modelId = modelId,
+            variable = variable,
+            predicted = predicted,
+            observed = observed,
+        )
+    }
+
+    private inline fun <reified T> decodeOrDefault(raw: String, fallback: T): T =
+        runCatching { json.decodeFromString<T>(raw) }.getOrDefault(fallback)
+}

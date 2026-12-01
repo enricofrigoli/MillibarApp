@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name" translatable="false">Millibar</string>
+    <string name="app_tagline">European Multi-Model Weather Fusion</string>
+    <string name="tab_forecast">Forecast</string>
+    <string name="tab_now">Now</string>
+    <string name="tab_models">Models</string>
+</resources>

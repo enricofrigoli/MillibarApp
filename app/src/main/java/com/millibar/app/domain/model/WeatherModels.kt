@@ -1,0 +1,984 @@
+package com.millibar.app.domain.model
+
+import androidx.compose.runtime.Immutable
+import com.millibar.app.domain.i18n.tr
+import kotlinx.serialization.Serializable
+
+object StationConstants {
+    /** Hard maximum radius (km) for displaying or anchoring to any live weather or AQ station. */
+    const val MAX_STATION_DISTANCE_KM: Double = 40.0
+}
+
+@Serializable
+enum class ModelId(
+    val displayName: String,
+    val shortName: String,
+    val openMeteoParam: String?,
+    val resolutionKm: Double,
+    val maxHorizonHours: Int,
+    val colorHex: Long,
+    val isRegionalHighRes: Boolean = false,
+    val isAiModel: Boolean = false,
+    val isMosBlend: Boolean = false,
+    val isBenchmarkOnly: Boolean = false,
+    val supportsNativeGusts: Boolean = true,
+    val supportsMinutely15: Boolean = false,
+) {
+    ICON_D2(
+        displayName = "DWD ICON-D2",
+        shortName = "ICON-D2",
+        openMeteoParam = "icon_d2",
+        resolutionKm = 2.2,
+        maxHorizonHours = 48,
+        colorHex = 0xFF38BDF8,
+        isRegionalHighRes = true,
+        supportsMinutely15 = true,
+    ),
+    ICON_2I(
+        displayName = "ItaliaMeteo ICON-2I",
+        shortName = "ICON-2I",
+        openMeteoParam = "italia_meteo_arpae_icon_2i",
+        resolutionKm = 2.2,
+        maxHorizonHours = 72,
+        colorHex = 0xFF22C55E,
+        isRegionalHighRes = true,
+        supportsMinutely15 = true,
+    ),
+    AROME(
+        displayName = "Météo-France AROME",
+        shortName = "AROME",
+        openMeteoParam = "meteofrance_arome_france_hd",
+        resolutionKm = 1.5,
+        maxHorizonHours = 42,
+        colorHex = 0xFFF59E0B,
+        isRegionalHighRes = true,
+        supportsMinutely15 = true,
+    ),
+    ICON_CH1(
+        displayName = "MeteoSwiss ICON-CH1",
+        shortName = "ICON-CH1",
+        openMeteoParam = "meteoswiss_icon_ch1",
+        resolutionKm = 1.0,
+        maxHorizonHours = 33,
+        colorHex = 0xFFEF4444,
+        isRegionalHighRes = true,
+        supportsMinutely15 = true,
+    ),
+    ICON_CH2(
+        displayName = "MeteoSwiss ICON-CH2",
+        shortName = "ICON-CH2",
+        openMeteoParam = "meteoswiss_icon_ch2",
+        resolutionKm = 2.1,
+        maxHorizonHours = 120,
+        colorHex = 0xFFF43F5E,
+        isRegionalHighRes = true,
+    ),
+    C_LAEF(
+        displayName = "GeoSphere C-LAEF",
+        shortName = "C-LAEF",
+        openMeteoParam = "geosphere_claef_austria",
+        resolutionKm = 1.0,
+        maxHorizonHours = 60,
+        colorHex = 0xFFEC4899,
+        isRegionalHighRes = true,
+    ),
+    HARMONIE_KNMI(
+        displayName = "KNMI HARMONIE",
+        shortName = "HARMONIE",
+        openMeteoParam = "knmi_harmonie_arome_europe",
+        resolutionKm = 2.0,
+        maxHorizonHours = 60,
+        colorHex = 0xFF14B8A6,
+        isRegionalHighRes = true,
+    ),
+    DWD_MOSMIX(
+        displayName = "DWD MOSMIX",
+        shortName = "MOSMIX",
+        openMeteoParam = null,
+        resolutionKm = 2.0,
+        maxHorizonHours = 240,
+        colorHex = 0xFFA855F7,
+        isRegionalHighRes = true,
+        isMosBlend = true,
+    ),
+    ECMWF_IFS(
+        displayName = "ECMWF IFS",
+        shortName = "IFS",
+        openMeteoParam = "ecmwf_ifs",
+        resolutionKm = 9.0,
+        maxHorizonHours = 240,
+        colorHex = 0xFF6366F1,
+    ),
+    ECMWF_AIFS(
+        displayName = "ECMWF AIFS (AI)",
+        shortName = "AIFS",
+        openMeteoParam = "ecmwf_aifs025_single",
+        resolutionKm = 28.0,
+        maxHorizonHours = 240,
+        colorHex = 0xFFF97316,
+        isAiModel = true,
+        supportsNativeGusts = false,
+    ),
+    ICON_EU(
+        displayName = "DWD ICON-EU",
+        shortName = "ICON-EU",
+        openMeteoParam = "icon_eu",
+        resolutionKm = 7.0,
+        maxHorizonHours = 120,
+        colorHex = 0xFF0EA5E9,
+    ),
+    GFS(
+        displayName = "NOAA GFS",
+        shortName = "GFS",
+        openMeteoParam = "gfs_seamless",
+        resolutionKm = 13.0,
+        maxHorizonHours = 240,
+        colorHex = 0xFF94A3B8,
+    ),
+    GOOGLE_WEATHER(
+        displayName = "Google Weather (Benchmark)",
+        shortName = "Google",
+        openMeteoParam = null,
+        resolutionKm = 2.0,
+        maxHorizonHours = 240,
+        colorHex = 0xFF10B981,
+        isAiModel = true,
+        isBenchmarkOnly = true,
+    );
+}
+
+@Serializable
+enum class RegionTag {
+    DE_NORTH,
+    DE_SOUTH,
+    IT_NORTH,
+    IT_CENTRAL,
+    IT_SOUTH,
+    EU_OTHER;
+
+    val label: String
+        get() = when (this) {
+            DE_NORTH -> tr("Northern / Western Germany", "Nord- / Westdeutschland", "Germania settentrionale / occidentale")
+            DE_SOUTH -> tr("Southern Germany / Alps", "Süddeutschland / Alpen", "Germania meridionale / Alpi")
+            IT_NORTH -> tr("Northern Italy / Alps & Po Valley", "Norditalien / Alpen & Po-Ebene", "Nord Italia / Alpi e Pianura Padana")
+            IT_CENTRAL -> tr("Central & Western Italy", "Mittel- & Westitalien", "Centro e Ovest Italia")
+            IT_SOUTH -> tr("Southern & Eastern Italy", "Süd- & Ostitalien", "Sud e Est Italia")
+            EU_OTHER -> tr("Europe", "Europa", "Europa")
+        }
+}
+
+@Serializable
+enum class GroundTruthSourceType {
+    AUTO_DEFAULT,
+    OPEN_METEO_ANALYSIS,
+    DWD_SYNOP,
+    ARPA_LOMBARDIA,
+    ARPA_ALTO_ADIGE,
+    ARPA_TRENTINO,
+    ARPA_METEO3R,
+    ARPA_VENETO;
+
+    val label: String
+        get() = when (this) {
+            AUTO_DEFAULT -> tr(
+                "Automatic (DWD SYNOP in DE, Open-Meteo in IT/EU)",
+                "Automatisch (DWD SYNOP in DE, Open-Meteo in IT/EU)",
+                "Automatico (DWD SYNOP in DE, Open-Meteo in IT/UE)",
+            )
+            OPEN_METEO_ANALYSIS -> tr(
+                "Open-Meteo High-Res Analysis",
+                "Open-Meteo Hochauflösende Analyse",
+                "Analisi ad alta risoluzione Open-Meteo",
+            )
+            DWD_SYNOP -> tr(
+                "DWD SYNOP Station (Bright Sky)",
+                "DWD-SYNOP-Station (Bright Sky)",
+                "Stazione DWD SYNOP (Bright Sky)",
+            )
+            ARPA_LOMBARDIA -> tr("ARPA Lombardia Station", "Station ARPA Lombardia", "Stazione ARPA Lombardia")
+            ARPA_ALTO_ADIGE -> tr("Meteo Alto Adige / Bolzano Station", "Station Südtirol / Bozen", "Stazione Meteo Alto Adige / Bolzano")
+            ARPA_TRENTINO -> tr("MeteoTrentino Station", "Station MeteoTrentino", "Stazione MeteoTrentino")
+            ARPA_METEO3R -> tr("Meteo 3R (Piemonte / Liguria / VdA)", "Meteo 3R (Piemont / Ligurien / Aosta)", "Meteo 3R (Piemonte / Liguria / VdA)")
+            ARPA_VENETO -> tr("ARPAV Veneto Station", "Station ARPAV Venetien", "Stazione ARPAV Veneto")
+        }
+}
+
+@Serializable
+enum class WeatherVariable(val unit: String) {
+    TEMPERATURE("°C"),
+    PRECIPITATION("mm"),
+    WIND_SPEED("km/h"),
+    WIND_GUSTS("km/h"),
+    DEW_POINT("°C"),
+    CLOUD_COVER("%"),
+    SOLAR_RADIATION("W/m²"),
+    FREEZING_LEVEL("m");
+
+    val label: String
+        get() = when (this) {
+            TEMPERATURE -> tr("Temp", "Temp.", "Temp.")
+            PRECIPITATION -> tr("Precip", "Niederschl.", "Precip.")
+            WIND_SPEED -> tr("Wind", "Wind", "Vento")
+            WIND_GUSTS -> tr("Gusts", "Böen", "Raffiche")
+            DEW_POINT -> tr("Dew Pt", "Taupunkt", "Rugiada")
+            CLOUD_COVER -> tr("Clouds", "Wolken", "Nuvole")
+            SOLAR_RADIATION -> tr("Solar", "Strahlung", "Solare")
+            FREEZING_LEVEL -> tr("0°C Lvl", "0°C-Grenze", "Zero term.")
+        }
+}
+
+@Serializable
+enum class WeatherCondition {
+    CLEAR_DAY,
+    CLEAR_NIGHT,
+    PARTLY_CLOUDY_DAY,
+    PARTLY_CLOUDY_NIGHT,
+    OVERCAST,
+    FOG,
+    DRIZZLE,
+    RAIN,
+    HEAVY_RAIN,
+    SLEET,
+    SNOW,
+    THUNDERSTORM;
+
+    val label: String
+        get() = when (this) {
+            CLEAR_DAY -> tr("Clear", "Klar", "Sereno")
+            CLEAR_NIGHT -> tr("Clear", "Klar", "Sereno")
+            PARTLY_CLOUDY_DAY -> tr("Partly Cloudy", "Heiter bis wolkig", "Poco nuvoloso")
+            PARTLY_CLOUDY_NIGHT -> tr("Partly Cloudy", "Teils bewölkt", "Poco nuvoloso")
+            OVERCAST -> tr("Overcast", "Bedeckt", "Coperto")
+            FOG -> tr("Fog / Low Stratus", "Nebel / Hochnebel", "Nebbia / Nubi basse")
+            DRIZZLE -> tr("Light Rain", "Nieselregen", "Pioviggine")
+            RAIN -> tr("Rain", "Regen", "Pioggia")
+            HEAVY_RAIN -> tr("Heavy Rain", "Starkregen", "Pioggia forte")
+            SLEET -> tr("Sleet / Mixed", "Schneeregen", "Pioggia mista a neve")
+            SNOW -> tr("Snow", "Schnee", "Neve")
+            THUNDERSTORM -> tr("Thunderstorm", "Gewitter", "Temporale")
+        }
+}
+
+@Serializable
+enum class LiveStationKind(val isOfficialReference: Boolean) {
+    DWD_SYNOP(true),
+    ITALIAN_ARPA(true),
+    METEOSWISS(true),
+    GEOSPHERE_AT(true),
+    AIRPORT_METAR(true),
+    CITIZEN_CLUSTER(false);
+
+    val badge: String
+        get() = when (this) {
+            DWD_SYNOP -> "DWD SYNOP"
+            ITALIAN_ARPA -> tr("ARPA Station", "ARPA-Station", "Stazione ARPA")
+            METEOSWISS -> "MeteoSwiss"
+            GEOSPHERE_AT -> "GeoSphere AT"
+            AIRPORT_METAR -> tr("Airport METAR", "Flughafen-METAR", "METAR Aeroporto")
+            CITIZEN_CLUSTER -> tr("Street Sensors", "Straßensensoren", "Sensori stradali")
+        }
+}
+
+@Immutable
+@Serializable
+data class ArpaStationInfo(
+    val network: GroundTruthSourceType,
+    val stationId: String,
+    val name: String,
+    val province: String = "",
+    val lat: Double,
+    val lon: Double,
+    val elevationM: Double,
+    val distanceKm: Double = 0.0,
+    val tempSensorId: String? = null,
+    val precipSensorId: String? = null,
+    val windSensorId: String? = null,
+    val humiditySensorId: String? = null,
+    val snowSensorId: String? = null,
+)
+
+@Immutable
+@Serializable
+data class SavedLocation(
+    val id: Long = 0,
+    val name: String,
+    val adminRegion: String = "",
+    val countryCode: String,
+    val lat: Double,
+    val lon: Double,
+    val elevationM: Double,
+    val regionTag: RegionTag,
+    val groundTruthType: GroundTruthSourceType = GroundTruthSourceType.AUTO_DEFAULT,
+    val arpaStation: ArpaStationInfo? = null,
+    val isPrimary: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class RawHourlyPoint(
+    val epochHour: Long,
+    val temperature2m: Double? = null,
+    val dewPoint2m: Double? = null,
+    val relativeHumidity2m: Double? = null,
+    val precipitationMm: Double? = null,
+    val precipitationProbPct: Double? = null,
+    val snowfallCm: Double? = null,
+    val snowDepthCm: Double? = null,
+    val windSpeed10mKmh: Double? = null,
+    val windDirection10mDeg: Double? = null,
+    val windGusts10mKmh: Double? = null,
+    val cloudCoverPct: Double? = null,
+    val solarRadiationWm2: Double? = null,
+    val freezingLevelM: Double? = null,
+    val pressureMslHpa: Double? = null,
+    val capeJKg: Double? = null,
+    val isDay: Boolean = true,
+)
+
+@Immutable
+@Serializable
+data class RawModelForecast(
+    val modelId: ModelId,
+    val fetchedAtEpochSec: Long,
+    val stationElevationM: Double? = null,
+    val timezoneId: String? = null,
+    val points: List<RawHourlyPoint>,
+)
+
+@Immutable
+@Serializable
+data class EnsembleSpreadPoint(
+    val epochHour: Long,
+    val tempP10: Double? = null,
+    val tempP90: Double? = null,
+    val precipProbPct: Double? = null,
+    val precipP90Mm: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class CurrentObservation(
+    val sourceLabel: String,
+    val stationName: String,
+    val stationDistanceKm: Double?,
+    val stationElevationM: Double?,
+    val observedAtEpochSec: Long,
+    val temperatureC: Double,
+    val dewPointC: Double? = null,
+    val relativeHumidityPct: Double? = null,
+    val windSpeedKmh: Double? = null,
+    val windDirectionDeg: Double? = null,
+    val windGustKmh: Double? = null,
+    val pressureMslHpa: Double? = null,
+    val cloudCoverPct: Double? = null,
+    val visibilityM: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class RadarNowcastPoint(
+    val epochSec: Long,
+    val precipMm5Min: Double,
+)
+
+@Immutable
+@Serializable
+data class RawMinutely15Point(
+    val epochSec: Long,
+    val tempC: Double? = null,
+    val precipMm15m: Double? = null,
+    val snowfallCm15m: Double? = null,
+    val windSpeedKmh: Double? = null,
+    val windGustKmh: Double? = null,
+    val solarWm2: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class RawMinutely15ModelSeries(
+    val modelId: ModelId,
+    val points: List<RawMinutely15Point>,
+)
+
+@Immutable
+@Serializable
+data class HyperShortNowcastPoint(
+    val epochSec: Long,
+    val precipRateMmH: Double,
+    val precipRateMaxMmH: Double,
+    val tempC: Double,
+    val windGustKmh: Double,
+    val isSnow: Boolean,
+    val isRadarObserved: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class HyperShortNowcastSummary(
+    val headline: String,
+    val sourceLabel: String,
+    val hasActivePrecip: Boolean,
+    val maxRateMmH: Double,
+    val total6hMm: Double,
+    val maxGust6hKmh: Double,
+    val points: List<HyperShortNowcastPoint>,
+)
+
+@Immutable
+@Serializable
+data class PreviousRunHourlyPoint(
+    val epochHour: Long,
+    val currentTempC: Double? = null,
+    val prev24hTempC: Double? = null,
+    val prev48hTempC: Double? = null,
+    val currentPrecipMm: Double? = null,
+    val prev24hPrecipMm: Double? = null,
+    val prev48hPrecipMm: Double? = null,
+    val currentWindKmh: Double? = null,
+    val prev24hWindKmh: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class RawPreviousRunsSeries(
+    val fetchedAtEpochSec: Long,
+    val sourceLabel: String,
+    val points: List<PreviousRunHourlyPoint>,
+)
+
+@Serializable
+enum class ForecastTrendDirection {
+    WARMER,
+    COOLER,
+    WETTER,
+    DRIER,
+    STABLE;
+
+    val label: String
+        get() = when (this) {
+            WARMER -> tr("Trending Warmer", "Trend wärmer", "Tendenza più calda")
+            COOLER -> tr("Trending Cooler", "Trend kühler", "Tendenza più fresca")
+            WETTER -> tr("Trending Wetter", "Trend nasser", "Tendenza più umida")
+            DRIER -> tr("Trending Drier", "Trend trockener", "Tendenza più asciutta")
+            STABLE -> tr("Run-to-Run Stable", "Laufstabil", "Stabile tra i run")
+        }
+}
+
+@Immutable
+@Serializable
+data class ForecastTrendSummary(
+    val headline: String,
+    val detail: String,
+    val sourceLabel: String,
+    val direction: ForecastTrendDirection,
+    val meanTempDelta24hC: Double,
+    val maxAbsTempDelta24hC: Double,
+    val totalPrecipDelta24hMm: Double,
+    val points: List<PreviousRunHourlyPoint>,
+)
+
+@Immutable
+@Serializable
+data class MoonPhaseInfo(
+    val phaseName: String,
+    val illuminationPct: Int,
+    val synodicAgeDays: Double,
+    val isWaxing: Boolean,
+)
+
+@Immutable
+@Serializable
+data class AstronomySummary(
+    val civilDawnEpochSec: Long?,
+    val sunriseEpochSec: Long?,
+    val solarNoonEpochSec: Long,
+    val sunsetEpochSec: Long?,
+    val civilDuskEpochSec: Long?,
+    val goldenHourStartEpochSec: Long?,
+    val daylightSeconds: Long,
+    val daylightDeltaVsYesterdaySec: Long,
+    val currentSunElevationDeg: Double,
+    val currentSunAzimuthDeg: Double,
+    val maxSunElevationDeg: Double,
+    val sunArcProgress: Float,
+    val isSunUp: Boolean,
+    val moon: MoonPhaseInfo,
+    val terrainSunriseEpochSec: Long? = null,
+    val terrainSunsetEpochSec: Long? = null,
+    val terrainDaylightSeconds: Long? = null,
+    val maxBlockingPeakAngleDeg: Double = 0.0,
+)
+
+@Immutable
+@Serializable
+data class OfficialAqStationReading(
+    val stationId: String,
+    val stationName: String,
+    val networkLabel: String, // e.g. "UBA Germany" or "ARPA Lombardia Official"
+    val settingLabel: String = "", // e.g. "urban background", "traffic"
+    val distanceKm: Double,
+    val observedAtEpochSec: Long,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+    val no2: Double? = null,
+    val ozone: Double? = null,
+    val so2: Double? = null,
+    val coUgM3: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class AvalancheBulletinSummary(
+    val source: String,
+    val regionName: String,
+    val dangerLevel: Int, // 1..5 EAWS scale
+    val dangerLabel: String,
+    val elevationBand: String? = null,
+    val primaryProblem: String? = null,
+    val aspects: List<String> = emptyList(),
+    val highlights: String = "",
+)
+
+@Immutable
+@Serializable
+data class RegionalWindRegime(
+    val name: String,
+    val deltaPressureHpa: Double,
+    val gradientPairLabel: String,
+    val active: Boolean,
+    val severityLabel: String,
+    val description: String,
+)
+
+@Immutable
+@Serializable
+data class TerrainHorizonProfile(
+    val fetchedAtEpochSec: Long,
+    val centerElevationM: Double,
+    val horizonAnglesDeg: List<Double>, // 24 azimuth rays every 15° (0° = N, 90° = E, 180° = S, 270° = W)
+)
+
+@Immutable
+@Serializable
+data class RainbowNowcastPoint(
+    val epochSec: Long,
+    val precipRateMmH: Double,
+    val precipType: String = "rain",
+)
+
+@Immutable
+@Serializable
+data class RainbowNowcastSummary(
+    val fetchedAtEpochSec: Long,
+    val intensitySummary: String = "none",
+    val headline: String,
+    val maxRateMmH: Double,
+    val total4hMm: Double,
+    val firstWetMinutes: Int? = null,
+    val points: List<RainbowNowcastPoint>,
+)
+
+@Immutable
+@Serializable
+data class GoogleBenchmarkSummary(
+    val fetchedAtEpochSec: Long,
+    val currentCondition: String? = null,
+    val currentTempC: Double? = null,
+    val currentDeltaVsMillibarC: Double? = null,
+    val currentPrecipProbPct: Int? = null,
+    val currentWindKmh: Double? = null,
+    val currentGustKmh: Double? = null,
+    val next24hMeanAbsTempDeltaC: Double? = null,
+    val next24hPrecipSumMm: Double? = null,
+    val millibar24hPrecipSumMm: Double? = null,
+    val verifiedSampleCount: Int = 0,
+    val verifiedEwmaBias: Double? = null,
+    val verifiedEwmaMae: Double? = null,
+    val hourlyPoints: List<RawHourlyPoint> = emptyList(),
+)
+
+@Immutable
+data class ApiKeyTestResult(
+    val success: Boolean,
+    val statusCode: Int? = null,
+    val message: String,
+)
+
+@Immutable
+@Serializable
+data class RawRegionalContext(
+    val fetchedAtEpochSec: Long,
+    val transAlpineDeltaPHpa: Double? = null, // Lugano - Munich MSLP
+    val adriaticBoraDeltaPHpa: Double? = null, // Ljubljana - Venice MSLP
+    val avalancheBulletin: AvalancheBulletinSummary? = null,
+    val terrainHorizon: TerrainHorizonProfile? = null,
+    val googleBenchmark: GoogleBenchmarkSummary? = null,
+)
+
+@Immutable
+@Serializable
+data class AlpineRegionalSummary(
+    val showCard: Boolean,
+    val elevationM: Double,
+    val freshSnow24hCm: Double,
+    val modelSnowDepthCm: Double,
+    val observedStationSnowDepthCm: Double? = null,
+    val observedSnowStationName: String? = null,
+    val freezingLevelM: Double? = null,
+    val snowLineWetBulbM: Double? = null,
+    val ridgeWindPeakKmh: Double = 0.0,
+    val regionalWinds: List<RegionalWindRegime> = emptyList(),
+    val avalanche: AvalancheBulletinSummary? = null,
+)
+
+@Immutable
+@Serializable
+data class RadarFrame(
+    val epochSec: Long,
+    val path: String,
+    val isNowcast: Boolean = false,
+    val isRainbowAi: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class RadarMapMetadata(
+    val host: String,
+    val generatedEpochSec: Long,
+    val frames: List<RadarFrame>,
+)
+
+@Immutable
+@Serializable
+data class WeatherAlert(
+    val id: String,
+    val event: String,
+    val headline: String,
+    val description: String,
+    val severity: String,
+    val onsetEpochSec: Long?,
+    val expiresEpochSec: Long?,
+    val source: String,
+)
+
+@Immutable
+@Serializable
+data class AirQualityHourlyPoint(
+    val epochHour: Long,
+    val europeanAqi: Int? = null,
+    val uvIndex: Double? = null,
+    val uvClearSky: Double? = null,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class AirQualitySnapshot(
+    val europeanAqi: Int?,
+    val pm25: Double?,
+    val pm10: Double?,
+    val no2: Double? = null,
+    val ozone: Double? = null,
+    val so2: Double? = null,
+    val co: Double? = null,
+    val ammonia: Double? = null,
+    val dust: Double? = null,
+    val aerosolOpticalDepth: Double? = null,
+    val uvIndex: Double?,
+    val uvIndexClearSky: Double? = null,
+    val birchPollen: Double? = null,
+    val grassPollen: Double? = null,
+    val olivePollen: Double? = null,
+    val alderPollen: Double? = null,
+    val mugwortPollen: Double? = null,
+    val ragweedPollen: Double? = null,
+    val hourlySeries: List<AirQualityHourlyPoint> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class LiveStationReading(
+    val id: String,
+    val name: String,
+    val kind: LiveStationKind,
+    val lat: Double,
+    val lon: Double,
+    val elevationM: Double?,
+    val distanceKm: Double,
+    val observedAtEpochSec: Long,
+    val temperatureC: Double? = null,
+    val dewPointC: Double? = null,
+    val relativeHumidityPct: Double? = null,
+    val windSpeedKmh: Double? = null,
+    val windDirectionDeg: Double? = null,
+    val windGustKmh: Double? = null,
+    val pressureMslHpa: Double? = null,
+    val snowDepthCm: Double? = null,
+    val cloudCeilingM: Int? = null,
+    val flightCategory: String? = null,
+    val wxSummary: String? = null,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+    val sensorCount: Int = 1,
+    val humidityHighForPm: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class SatelliteRadiationPoint(
+    val epochHour: Long,
+    val shortwaveWm2: Double,
+)
+
+@Immutable
+@Serializable
+data class Past24hHourlyPoint(
+    val epochHour: Long,
+    val tempC: Double? = null,
+    val precipMm: Double? = null,
+    val relativeHumidityPct: Double? = null,
+    val solarRadiationWm2: Double? = null,
+    val windSpeedKmh: Double? = null,
+    val windGustKmh: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class Past24hHistorySummary(
+    val sourceLabel: String,
+    val isStationObserved: Boolean,
+    val points: List<Past24hHourlyPoint>,
+    val tempMinC: Double? = null,
+    val tempMaxC: Double? = null,
+    val rainTotal24hMm: Double = 0.0,
+    val rainPeakMmH: Double = 0.0,
+    val rhMinPct: Double? = null,
+    val rhMaxPct: Double? = null,
+    val solarPeakWm2: Double = 0.0,
+    val solarEnergyKwhM2: Double = 0.0,
+    val windMaxKmh: Double = 0.0,
+    val gustMaxKmh: Double = 0.0,
+)
+
+@Immutable
+@Serializable
+data class RawLiveTelemetry(
+    val fetchedAtEpochSec: Long,
+    val stations: List<LiveStationReading> = emptyList(),
+    val satelliteRadiation: List<SatelliteRadiationPoint> = emptyList(),
+    val officialAqStation: OfficialAqStationReading? = null,
+    val radarNowcast: List<RadarNowcastPoint> = emptyList(),
+    val rainbowNowcast: List<RainbowNowcastPoint> = emptyList(),
+    val rainbowIntensity: String? = null,
+    val past24hPoints: List<Past24hHourlyPoint> = emptyList(),
+    val past24hSourceLabel: String? = null,
+    val past24hIsStationObserved: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class LiveModelResidual(
+    val modelId: ModelId,
+    val modelTempC: Double,
+    val deltaTempC: Double, // model - elevation-adjusted observed
+    val modelWindKmh: Double?,
+    val deltaWindKmh: Double?,
+    val modelRadiationWm2: Double?,
+    val absErrorRank: Int,
+)
+
+@Immutable
+@Serializable
+data class RadiationNowSummary(
+    val currentTotalWm2: Double,
+    val maxTodayTotalWm2: Double,
+    val uvIndex: Double?,
+    val uvClearSky: Double?,
+    val uvProtectionWindow: String,
+    val satelliteObservedWm2: Double?,
+    val satelliteEpochHour: Long?,
+    val modelledAtSatelliteHourWm2: Double?,
+    val perModelCurrentWm2: Map<ModelId, Double> = emptyMap(),
+    val hourlyTotalWm2: List<Pair<Long, Double>> = emptyList(),
+    val hourlyUv: List<Triple<Long, Double, Double>> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AirQualityNowSummary(
+    val camsSnapshot: AirQualitySnapshot,
+    val dominantPollutant: String,
+    val aqiCategory: String,
+    val bestVentilationWindow: String,
+    val officialStation: OfficialAqStationReading? = null,
+    val deltaPm25OfficialVsCams: Double? = null,
+    val deltaPm10OfficialVsCams: Double? = null,
+    val streetPm25: Double?,
+    val streetPm10: Double?,
+    val streetSensorCount: Int,
+    val streetHumidityWarning: Boolean,
+    val deltaPm25StreetVsCams: Double?, // street - CAMS
+    val deltaPm10StreetVsCams: Double?,
+    val activePollens: List<Pair<String, Double>> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class NowSituationalSummary(
+    val fetchedAtEpochSec: Long,
+    val referenceStation: LiveStationReading?,
+    val observedTempAdjustedC: Double?,
+    val consensusVsObsDeltaC: Double?,
+    val closestModelRightNow: ModelId?,
+    val modelResiduals: List<LiveModelResidual>,
+    val nearbyStations: List<LiveStationReading>,
+    val microclimateSpreadC: Double?,
+    val airQualityNow: AirQualityNowSummary?,
+    val radiationNow: RadiationNowSummary,
+    val pressureMslHpa: Double?,
+    val pressureDelta3hHpa: Double?,
+    val pressureTrendLabel: String,
+    val dewPointSpreadC: Double,
+    val wetBulbC: Double,
+    val maxCapeJKg: Double,
+    val past24hHistory: Past24hHistorySummary? = null,
+    val measuredLapseRateCPer100m: Double? = null,
+    val valleyInversionActive: Boolean = false,
+    val lapseRatePairLabel: String? = null,
+    val referenceStationElevDeltaM: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class HourlyConsensusPoint(
+    val epochHour: Long,
+    val isDay: Boolean,
+    val tempC: Double,
+    val tempP10C: Double,
+    val tempP90C: Double,
+    val apparentTempC: Double,
+    val dewPointC: Double,
+    val relativeHumidityPct: Double,
+    val precipProbPct: Int,
+    val precipConditionalMm: Double,
+    val precipPeakMm: Double,
+    val snowfallCm: Double = 0.0,
+    val snowDepthCm: Double = 0.0,
+    val windSpeedKmh: Double,
+    val windDirectionDeg: Double?,
+    val windDirectionVariable: Boolean,
+    val windGustMedianKmh: Double,
+    val windGustPeakKmh: Double,
+    val cloudCoverPct: Double,
+    val cloudBimodalFogRisk: Boolean,
+    val solarRadiationWm2: Double,
+    val freezingLevelM: Double?,
+    val pressureMslHpa: Double?,
+    val wetBulbTempC: Double,
+    val fogRisk: Boolean,
+    val snowPhase: Boolean,
+    val condition: WeatherCondition,
+    val confidenceScore: Int, // 0..100
+    val agreeingModels: Int,
+    val totalModels: Int,
+    val perModelTemp: Map<ModelId, Double> = emptyMap(),
+    val perModelPrecip: Map<ModelId, Double> = emptyMap(),
+    val perModelWind: Map<ModelId, Double> = emptyMap(),
+    val perModelGusts: Map<ModelId, Double> = emptyMap(),
+    val perModelDewPoint: Map<ModelId, Double> = emptyMap(),
+    val perModelClouds: Map<ModelId, Double> = emptyMap(),
+    val perModelSolar: Map<ModelId, Double> = emptyMap(),
+    val perModelFreezingLvl: Map<ModelId, Double> = emptyMap(),
+)
+
+@Immutable
+@Serializable
+data class DailyConsensusPoint(
+    val dateIso: String,
+    val dayEpochSec: Long,
+    val tempMinC: Double,
+    val tempMaxC: Double,
+    val tempSpreadC: Double,
+    val precipProbMaxPct: Int,
+    val precipExpectedSumMm: Double,
+    val precipPeakSumMm: Double,
+    val snowfallSumCm: Double = 0.0,
+    val windSpeedMaxKmh: Double,
+    val windGustPeakKmh: Double,
+    val condition: WeatherCondition,
+    val highDisagreement: Boolean,
+    val disagreementNote: String? = null,
+    val tempTrend24hDeltaC: Double? = null,
+    val precipTrend24hDeltaMm: Double? = null,
+)
+
+@Immutable
+@Serializable
+data class ModelDisagreementHighlight(
+    val epochHour: Long,
+    val variable: WeatherVariable,
+    val title: String,
+    val detail: String,
+    val spreadValue: Double,
+)
+
+@Immutable
+@Serializable
+data class ModelCalibrationSummary(
+    val modelId: ModelId,
+    val variable: WeatherVariable,
+    val sampleCount: Int,
+    val ewmaBias: Double,
+    val ewmaMae: Double,
+    val priorWeight: Double,
+    val effectiveWeight: Double,
+    val weightMultiplier: Double,
+)
+
+@Immutable
+@Serializable
+data class FusedForecastBundle(
+    val location: SavedLocation,
+    val fetchedAtEpochSec: Long,
+    val timezoneId: String = "Europe/Berlin",
+    val currentObservation: CurrentObservation?,
+    val hourly: List<HourlyConsensusPoint>,
+    val daily: List<DailyConsensusPoint>,
+    val rawModels: List<RawModelForecast>,
+    val disagreements: List<ModelDisagreementHighlight>,
+    val alerts: List<WeatherAlert>,
+    val radarNowcast: List<RadarNowcastPoint>,
+    val airQuality: AirQualitySnapshot?,
+    val nowSummary: NowSituationalSummary? = null,
+    val astronomy: AstronomySummary? = null,
+    val hyperShortNowcast: HyperShortNowcastSummary? = null,
+    val forecastTrend: ForecastTrendSummary? = null,
+    val alpineSummary: AlpineRegionalSummary? = null,
+    val googleBenchmark: GoogleBenchmarkSummary? = null,
+    val rainbowNowcast: RainbowNowcastSummary? = null,
+    val calibrationSummaries: List<ModelCalibrationSummary>,
+    val activeGroundTruthLabel: String,
+    val appliedCalibration: Boolean,
+)
+
+@Immutable
+@Serializable
+data class AppUpdateInfo(
+    val tagName: String,
+    val title: String,
+    val releaseNotes: String = "",
+    val downloadUrl: String,
+    val releasePageUrl: String,
+    val hasDirectApkAsset: Boolean = false,
+    val isPrerelease: Boolean = false,
+    val publishedAtIso: String? = null,
+)
+
+sealed class UpdateCheckOutcome {
+    data class UpToDate(val currentVersion: String) : UpdateCheckOutcome()
+    data class UpdateAvailable(val info: AppUpdateInfo, val currentVersion: String) : UpdateCheckOutcome()
+    data class NoReleasesYet(val currentVersion: String) : UpdateCheckOutcome()
+    data class Error(val message: String) : UpdateCheckOutcome()
+}
+

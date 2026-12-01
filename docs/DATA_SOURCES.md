@@ -1,0 +1,97 @@
+# External Data Sources & Licensing Catalog
+
+Millibar communicates **directly** with public European meteorological, environmental, and mapping endpoints over HTTPS. No Millibar backend sits in the middle.
+
+---
+
+## 1. Core Keyless NWP, Ensemble, AQ & Terrain (Open-Meteo)
+
+All Open-Meteo requests pass explicit `&elevation=<elevationM>` (where applicable) and `timeformat=unixtime`.
+
+| Purpose | Endpoint | Client | Key Parameters & Notes |
+| --- | --- | --- | --- |
+| Multi-model hourly NWP (10 days + past 24h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=...`, `past_hours=24`, `timezone=auto`, `elevation=...` |
+| 15-minute hyper-short NWP (6h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `minutely_15=...`, `forecast_minutely_15=32`, `elevation=...` |
+| Past 24h / 72h analysis ground-truth | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=best_match`, `past_days=3`, `elevation=...` |
+| Multi-model ensemble spread (`p10`/`p90`/PoP) | `https://ensemble-api.open-meteo.com/v1/ensemble` | `OpenMeteoClient` | `models=icon_seamless,ecmwf_ifs025`, `elevation=...` |
+| Run-to-run evolution (`dProg/dt`) | `https://previous-runs-api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | Compares current vs. `previous_day1` (-24h) & `previous_day2` (-48h) |
+| Air Quality, UV & Pollen (Copernicus CAMS) | `https://air-quality-api.open-meteo.com/v1/air-quality` | `OpenMeteoClient` | `european_aqi`, `pm2_5`, `pm10`, `no2`, `ozone`, `dust`, `uv_index`, 6 pollens |
+| EUMETSAT Meteosat satellite radiation | `https://satellite-api.open-meteo.com/v1/archive` | `OpenMeteoClient` | `models=satellite_radiation_seamless`, `shortwave_radiation` |
+| 30 m Copernicus DEM 3D horizon ring | `https://api.open-meteo.com/v1/elevation` | `OpenMeteoClient` | Called **at most once per city** (193 points: center + 24 rays × 8 rings) and persisted |
+| City geocoding search | `https://geocoding-api.open-meteo.com/v1/search` | `OpenMeteoClient` | Manual city lookup (`language=en`) |
+
+**License:** [Open-Meteo.com](https://open-meteo.com/) — **CC-BY 4.0** (free for non-commercial use; commercial redistribution requires an Open-Meteo commercial license).
+
+---
+
+## 2. National & Regional Weather Station Networks (`≤ 40 km`)
+
+Every live station reading is filtered strictly to `distanceKm ≤ 40.0` and guarded by freshness thresholds.
+
+| Network / Region | Endpoints | Client | Freshness & Parsing Notes |
+| --- | --- | --- | --- |
+| **DWD Germany (Bright Sky)** | `https://api.brightsky.dev/current_weather`, `/weather`, `/sources`, `/alerts`, `/radar` | `BrightSkyClient` | Live SYNOP, 24h/72h historical SYNOP, MOSMIX 10-day statistical blend, DWD alerts, 5-min 1 km RADARCOMP RV (`46.0°–55.5°N, 4.5°–16.5°E`). |
+| **ARPA Lombardia (IT)** | `https://www.dati.lombardia.it/resource/nf78-nj6b.json` (metadata), `647i-nhxk.json` (live/recent) | `ItalianArpaClient` | Socrata Open Data API; sensor-grouped hourly/10-min observations including snow depth (`Altezza Neve`). |
+| **Meteo Alto Adige / Bolzano (IT)** | `https://mobility.api.opendatahub.com/v2/flat/MeteoStation` | `ItalianArpaClient` | Open Data Hub v2 (`limit=4500` for full multi-sensor time-series coverage across South Tyrol). |
+| **MeteoTrentino (IT)** | `https://dati.meteotrentino.it/service.asmx/listaStazioni`, `/ultimiDatiStazione` | `ItalianArpaClient` | Official Trentino XML station catalog & recent readings. |
+| **Meteo 3R (Piemonte, Liguria, Valle d'Aosta — IT)** | `https://staticm3r.arpa.piemonte.it/meteo3r_production/misure/misureAnagrafica.json`, `misure_<id>.json` | `ItalianArpaClient` | 670+ northwest Italian stations; `VV`/`VVR` natively in `km/h` + snow depth `HS`. |
+| **ARPAV Veneto (IT)** | `https://www.arpa.veneto.it/api/risorse/data-meteo/xml/Ultime48ore.xml` | `ItalianArpaClient` | ~3.3 MB 48h XML parsed via **streaming XXE-hardened SAXParser** (`parseVenetoXmlStream`) — zero full-document String/DOM allocation. |
+| **MeteoSwiss SwissMetNet (CH)** | `https://data.geo.admin.ch/ch.meteoschweiz.messnetz-automatisch/...`, `VQHA80.csv`, `ogd-smn_<abbr>_h_recent.csv` | `AlpineStationsClient` | Live 10-min SMN readings + keyless 72h hourly recent CSVs for SQLite calibration & past-24h history. |
+| **GeoSphere Austria TAWES (AT)** | `https://dataset.api.hub.geosphere.at/v1/station/current/tawes-v1-10min`, `/metadata`, `/historical/tawes-v1-10min` | `AlpineStationsClient` | Live 10-min TAWES + 72h historical hourly aggregation for SQLite calibration & past-24h history. |
+| **NOAA AviationWeather METAR (EU)** | `https://aviationweather.gov/api/data/metar` | `MetarClient` | Requires valid `obsTime` within **≤ 4 hours**; co-located METARs within `1.2 km` of a national SYNOP/ARPA station are merged onto it. |
+
+---
+
+## 3. Warnings, Avalanche Bulletins & Regulatory Air Quality
+
+| Domain | Endpoints | Client | Robustness Guards |
+| --- | --- | --- | --- |
+| **EUMETNET MeteoAlarm CAP** | `https://feeds.meteoalarm.org/api/v1/warnings/feeds-<country>` | `MeteoAlarmClient` | NFD diacritic/hyphen normalization, bilingual exonym alias table (all 20 Italian regions + DACH/EU cities), expiration filtering, and CAP `altitude`/`ceiling` (ft → m) filtering against `location.elevationM`. |
+| **Euregio Avalanche Report** | `https://static.avalanche.report/bulletins/latest/EUREGIO_en_CAAMLv6.json` | `RegionalAlpineClient` | Covers Tyrol, South Tyrol, and Trentino (`55 km` southern border guard). |
+| **ARPAV Dolomiti / Prealpi** | `https://www.arpa.veneto.it/risorse/data-bollettini/nevevalanghe/bollettini/it/xml/dolomiti_nevevalanghe.xml` | `RegionalAlpineClient` | Parses `<data_emissione>` with a **6-day staleness guard** (suppresses leftover spring bulletins in summer), matches today's `<scadenza>` date block, and normalizes Italian altitude labels. |
+| **Lawinenwarndienst Bayern** | `https://static.lawinen-warnung.eu/bulletins/latest/DE-BY_en_CAAMLv6.json` (+ `.xml` fallback) | `RegionalAlpineClient` | Bavarian Alps EAWS danger ratings & highlights. |
+| **Umweltbundesamt (UBA v4 — DE)** | `https://luftdaten.umweltbundesamt.de/api/air-data/v4/stations/json`, `/airquality/json` | `OfficialAirQualityClient` | Handles UBA `"YYYY-MM-DD 24:00:00"` CET timestamps (`parseUbaTimestampEpochSec`), rejects readings `> 6h` old, prefers urban/suburban background stations within `15 km`. |
+| **ARPA Lombardia AQ (IT)** | `https://www.dati.lombardia.it/resource/9xaz-9vbz.json`, `ykhg-b8rs.json` | `OfficialAirQualityClient` | Regulatory NRT PM2.5, PM10, NO₂, O₃, SO₂, CO with `≤ 6h` staleness check. |
+| **Sensor.Community (EU)** | `https://data.sensor.community/airrohr/v1/filter/area=<lat>,<lon>,<r>` | `SensorCommunityClient` | Outdoor citizen cluster median (`PM2.5`, `PM10`, `T`, `RH`) with `RH ≥ 75%` hygroscopic bias warning. |
+
+---
+
+## 4. Radar & Map Tiles
+
+| Provider | Endpoints | Notes & License |
+| --- | --- | --- |
+| **RainViewer** | `https://api.rainviewer.com/public/weather-maps.json`, `https://tilecache.rainviewer.com/...` | Keyless observed European Doppler radar scans (`-2h → LIVE`), native up to Zoom `7` with automatic sub-quadrant overzoom cropping for Zoom `8..12`. |
+| **OpenStreetMap** | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | Standard raster tiles tinted dark-slate on-device (`RGB_565`). Attribution: **© OpenStreetMap contributors (ODbL)**. |
+
+---
+
+## 5. Optional BYOK Feeds (Dormant Unless User Saves a Key)
+
+| Provider | Endpoints | Auth & Privacy | Quota Control |
+| --- | --- | --- | --- |
+| **Google Maps Platform Weather API v1** | `https://weather.googleapis.com/v1/forecast/hours:lookup` | Sent strictly via **`X-Goog-Api-Key` header** (never in URL query string); `Cache-Control: no-store`. Kept 100% isolated as a benchmark. | Default cap `9,000 / mo` (user-configurable `0..1,000,000` in Settings); 2 pages (48h) per forecast refresh. Free tier: 10,000 calls/mo. |
+| **Rainbow.ai Nowcast & Tiles v1** | `https://api.rainbow.ai/nowcast/v1/precip-global/{lon}/{lat}`, `https://api.rainbow.ai/tiles/v1/snapshot`, `https://api.rainbow.ai/tiles/v1/precip-global/{snap}/{offset}/{z}/{x}/{y}` | Sent via **`Ocp-Apim-Subscription-Key` header**; `Cache-Control: no-store`. Future radar map tiles are **opt-in** and map opens on `LIVE` (`0` tile calls until scrubbed/played). | Default cap `9,000 / mo` (user-configurable `0..1,000,000` in Settings); 1 call per 15-min live telemetry refresh + ~9–12 calls per newly viewed future map frame. |
+
+### App Update Checker (GitHub Releases)
+
+| Endpoint | Purpose | Privacy | Frequency |
+| --- | --- | --- | --- |
+| `https://api.github.com/repos/enricofrigoli/MillibarApp/releases?per_page=10` | Detects newer published (non-draft) releases, including `0.x` pre-releases, and the attached `*-release.apk` asset. | Anonymous, no token, no coordinates; only the `User-Agent: MillibarAndroid/<version>` header is sent. `Cache-Control: no-store`. Downloads open in the system browser — the app never installs anything itself. | At most once per 24 h on app open (toggle in **Settings → App Updates**), plus manual **Check now**. Well below GitHub's 60 req/h anonymous limit. |
+
+---
+
+## 6. Attribution & License Summary
+
+| Source | License / Terms |
+| --- | --- |
+| Open-Meteo (NWP, Ensemble, AQ, Solar, DEM, Geocoding) | CC-BY 4.0 (Non-commercial free tier) |
+| DWD / Bright Sky | GeoNutzV / MIT |
+| MeteoSwiss OGD | Open Government Data Switzerland (Attribution required) |
+| GeoSphere Austria | CC-BY 4.0 |
+| ARPA Lombardia / Regione Lombardia | IODL 2.0 / CC-BY 4.0 |
+| Provincia Autonoma di Bolzano (Open Data Hub) | CC0 / CC-BY 4.0 |
+| MeteoTrentino, Meteo 3R, ARPAV Veneto | Italian Open Government Data (IODL / CC-BY) |
+| EUMETNET MeteoAlarm & Avalanche.report (Euregio) | CC-BY 4.0 / Public Warning Data |
+| Umweltbundesamt (UBA) & Sensor.Community | DL-DE-BY-2.0 / ODbL |
+| OpenStreetMap | ODbL 1.0 |
+| RainViewer | RainViewer API Terms (Attribution required) |

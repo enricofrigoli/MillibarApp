@@ -1,0 +1,185 @@
+# Millibar
+
+**Millibar** (`com.millibar.app`) is a privacy-first, 100% on-device **Kotlin + Jetpack Compose** Android weather fusion application built specifically for **Germany, Italy, the Alpine arc, and the rest of Europe**.
+
+Rather than trusting a single black-box commercial API or proxying your coordinates through a third-party server, Millibar queries **independent European numerical weather prediction (NWP) models**, national meteorological station networks, Doppler radar composites, satellite radiation archives, and official CAP warning feeds **directly from your phone**, fuses them with variable-specific meteorology, and **learns local model bias and skill on-device in SQLite**.
+
+* **Current version:** `v0.1` (early preview, `0.x` series) — download APKs from [GitHub Releases](https://github.com/enricofrigoli/MillibarApp/releases).
+* **Languages:** 🇬🇧 English · 🇩🇪 Deutsch · 🇮🇹 Italiano — follows your device language automatically, or pick one live in **Settings → App Language** (also localizes city search, MeteoAlarm CAP warnings, and Euregio/Bavaria avalanche bulletins where available).
+* **Built-in update checker:** Millibar can query the public GitHub Releases API of [`enricofrigoli/MillibarApp`](https://github.com/enricofrigoli/MillibarApp) (at most once every 24 h on app open, or manually via **Settings → App Updates → Check now**) and shows a dismissible banner when a newer version exists. Tapping it opens the APK / release page in your browser — no extra permissions, no self-installing, and the auto-check can be switched off.
+
+---
+
+## Core Philosophy
+
+| Principle | Implementation |
+| --- | --- |
+| **100% On-Device, Zero Backend** | No Millibar server, no user accounts, no analytics, no crash-reporting SDKs, no ad trackers. |
+| **Zero Mandatory API Keys** | All core NWP models, radar maps, stations, air quality, avalanche bulletins, and warnings work out of the box using open European public data. |
+| **Zero Location Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE` are requested in `AndroidManifest.xml`. Cities are selected manually via geocoding. |
+| **Zero Cloud Auto-Backup** | `android:allowBackup="false"` and strict backup exclusion rules prevent Android Auto Backup / cloud sync from uploading your cities, calibration history, or keys. Portable backups use **passphrase-encrypted `.mbar` files** (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) saved to any drive you choose. |
+| **Zero Background Battery Drain by Default** | Background `WorkManager` jobs are **disabled by default**. Millibar automatically verifies matured `+24h`/`+48h` forecast snapshots silently whenever you open the app (with an optional 24h Wi-Fi-only background toggle in Settings that makes `0` personal API calls). |
+| **Strict Spatial Discipline (`≤ 40 km`)** | Live ground stations, METARs, and regulatory air quality monitors beyond **40 km** are strictly excluded so distant lowland airports never distort Alpine valleys or local microclimates. |
+| **Independent Benchmarking (Optional BYOK)** | Optional personal keys for **Google Weather** (WeatherNext / MetNet-3) and **Rainbow.ai** (1 km AI radar `0–4h` + map frames) are encrypted in Android Keystore, isolated from disk HTTP cache, and **never blended** into Millibar's weighted consensus — letting you scientifically score commercial AI models against local stations. |
+
+---
+
+## Feature Overview
+
+### 1. Forecast Tab (Everyday Glance)
+* **Consensus Hero Card:** Elevation-downscaled, station-anchored temperature, apparent temperature (Steadman), true 24-hour local-calendar High/Low, and a **Confidence Pill** (`agreeing / total models` + spread classification).
+* **Official Weather Warnings:** Live **DWD** alerts (Germany) and bilingual, altitude-filtered **EUMETNET MeteoAlarm CAP** warnings (Italy & Europe — prevents >2000 m mountain-ridge alerts from spamming lowland cities).
+* **Run-to-Run Shift Banner (`dProg/dt`):** Surfaces meaningful warmer, cooler, wetter, or drier shifts relative to yesterday's model runs.
+* **Contextual 6-Hour Hyper-Short Nowcast (15-Min):** Automatically promoted when precipitation or gusts `≥ 45 km/h` are expected, fusing 15-minute high-res NWP with live 5-min DWD 1 km radar (Germany) or optional 1-min Rainbow.ai radar (all of Europe).
+* **36-Hour Confidence Chart:** Zero-allocation `drawWithCache` canvas showing consensus temperature, shaded `p10–p90` multi-model + ensemble uncertainty band, and conditional vs. peak precipitation bars.
+* **10-Day Outlook:** City-local calendar grouping (retained up to `23:59` local time), per-model 24h precipitation sum medians (no scattered-shower zeroing), snowfall totals, model-split notes, and `dProg/dt` trend chips.
+* **100% Offline Sun, Mountain Horizon & Moon Card:** Exact NOAA / Jean Meeus sunrise, solar noon, sunset, civil twilight, golden hour, daily daylight delta vs. yesterday, lunar phase/illumination, and **30 m Copernicus 3D Mountain Horizon** direct valley-floor sunshine shading.
+
+### 2. Now Tab (Real-Time Situational Awareness)
+* **Interactive Live Precipitation Radar Map:** Animated `-2h → LIVE` European composite radar (RainViewer over dark-slate OpenStreetMap tiles) with expandable full-screen pinch-to-zoom/pan up to **Zoom 12 (`1 km`)**, `≤ 40 km` station pins, and optional **Rainbow.ai `+10m → +4h`** future radar map frames.
+* **Past 24 Hours Observed History:** Scrubbable 5-variable chart (`Temp`, `Rain`, `Humidity`, `Solar`, `Wind + Gusts`) sourced from real hourly ground stations (DWD SYNOP, Italian regional ARPA, MeteoSwiss SwissMetNet, GeoSphere Austria TAWES) gap-filled with EUMETSAT Meteosat satellite radiation and elevation-matched Open-Meteo analysis.
+* **Modelled vs. Nearby Station Reality:** Audits every NWP model's current-hour forecast against the best elevation-matched official station within `40 km`, using live measured vertical lapse rate (`dT/dz`) when valley inversions are detected (`≤ 25 km` horizontal, `≥ 250 m` vertical pair).
+* **Contextual Alpine, Snow & Regional Wind Card:** Snowpack depth (model + live ARPA/Alpine snow gauges), wet-bulb snow line vs. `0°C` freezing level, trans-Alpine **South Foehn / North Foehn (`Favonio`)** and **Adriatic `Bora`** sea-level pressure gradient (`ΔP`) diagnostics, and official **Euregio CAAMLv6 / ARPAV Dolomiti / LWD Bayern** avalanche bulletins.
+* **3-Tier Air Quality & Solar / UV:** Compares Copernicus CAMS (`11 km`) background against official regulatory monitors (**UBA Germany v4**, **ARPA Lombardia AQ**) and outdoor **Sensor.Community** street clusters (with high-humidity hygroscopic PM2.5 caution), plus live Meteosat satellite solar verification and UV protection windows.
+
+### 3. Models Tab (Power-User Inspector & Self-Calibration)
+* **72-Hour Interactive Spaghetti Chart:** Compare every individual NWP model across 8 variables (`Temp`, `Precip`, `Wind`, `Gusts`, `Dew Pt`, `Clouds`, `Solar`, `0°C Lvl`), toggle individual models on/off, scrub hour-by-hour, and overlay the independent **Google Weather Benchmark** curve if configured.
+* **Run-to-Run Forecast Evolution (`dProg/dt`):** Overlays Current vs. `-24h` and `-48h` runs (anchored to Millibar consensus with automatic local SQLite snapshot fallback offline).
+* **Model Disagreement Highlights:** Automatically surfaces the largest 72h precipitation, temperature, wind gust, and bimodal low-stratus/fog splits.
+* **On-Device SQLite Self-Calibration Loop:** Displays per-variable model weights, EWMA bias, MAE, and verified sample count `N`; toggle local calibration on/off to compare calibrated vs. raw prior fusion; pick custom regional ARPA or SYNOP ground-truth stations; run manual verification or reset history per city.
+
+---
+
+## High-Level Architecture
+
+```mermaid
+flowchart TD
+    UI["Jetpack Compose UI (Forecast | Now | Models | Settings)"] --> VM["MillibarViewModel (StateFlow + Coroutine Guards)"]
+    VM --> REPO["WeatherRepository (Orchestration, TTL Caching, Verification & Backup)"]
+
+    subgraph DOMAIN["Pure Kotlin Domain Engines (Unit-Tested)"]
+        RR["RegionResolver (Sub-Region & Prior Matrix)"]
+        WFE["WeatherFusionEngine (Variable-Specific Fusion)"]
+        CE["CalibrationEngine (21-Day EWMA + Live Lapse Rate)"]
+        NTE["NowTelemetryEngine (Residuals, 3-Tier AQ, Past 24h)"]
+        FTE["ForecastTrendEngine (dProg/dt Evolution)"]
+        AE["AstronomyEngine (NOAA/Meeus + 3D DEM Horizon)"]
+        AWE["AlpineAndRegionalWindEngine (Foehn/Bora + Snow Line)"]
+    end
+
+    subgraph LOCAL["100% On-Device Persistence"]
+        DB["Room SQLite v3 (MillibarDatabase)"]
+        KS["Android Keystore AES-256-GCM (ApiKeysStore)"]
+        MBAR["EncryptedBackupManager (PBKDF2-SHA256 + AES-GCM .mbar)"]
+        WM["CalibrationWorker (Disabled by Default; Optional 24h Wi-Fi)"]
+    end
+
+    subgraph REMOTE["Direct HTTPS Open Data + Optional BYOK"]
+        OM["Open-Meteo (Multi-Model NWP, 15m, Ensemble, PrevRuns, CAMS, DEM)"]
+        NAT["National/Regional Networks (DWD Bright Sky, 5 Italian ARPA, MeteoSwiss, GeoSphere AT, UBA, METAR, Sensor.Community)"]
+        WARN["Warnings & Radar (MeteoAlarm CAP, Avalanche Bulletins, RainViewer, OSM)"]
+        BYOK["Optional BYOK (Google Weather X-Goog-Api-Key, Rainbow.ai) — Cache-Control: no-store"]
+    end
+
+    REPO --> DOMAIN
+    REPO --> LOCAL
+    REPO --> REMOTE
+    WM --> REPO
+```
+
+---
+
+## Regional Multi-Model Roster
+
+Millibar selects genuinely distinct numerical cores per sub-region and prevents nested ICON sibling double-counting (`ICON-CH1` suppresses `ICON-CH2` from `0–33h` and hands off seamlessly at `+34h`; `ICON-EU` is damped `0.25×` when `ICON-D2` or `ICON-2I` is present):
+
+| Sub-Region | High-Res Convection-Permitting (`1–2.2 km`) | MOS / Global / Medium-Range | Ground Truth (`AUTO_DEFAULT`) |
+| --- | --- | --- | --- |
+| **DE North / West** | `ICON-D2` (2.2 km), `AROME` (1.5 km), `KNMI HARMONIE` (2 km) | `DWD MOSMIX`, `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | DWD SYNOP (Bright Sky) |
+| **DE South / Alps** | `ICON-D2` (2.2 km), `AROME` (1.5 km), `C-LAEF` (1 km), `ICON-CH1` (1 km) → `ICON-CH2` (2.1 km, 120h) | `DWD MOSMIX`, `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | DWD SYNOP (Bright Sky) |
+| **IT North (Alps & Po Valley)** | `ItaliaMeteo ICON-2I` (2.2 km, 72h), `AROME` (1.5 km), `ICON-CH1` → `ICON-CH2`, `C-LAEF` (1 km), `ICON-D2` | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | Auto Regional ARPA (Lombardia / Alto Adige / Trentino / Meteo 3R / Veneto) → Analysis fallback |
+| **IT Central / South** | `ItaliaMeteo ICON-2I` (2.2 km, 72h), `AROME` (1.5 km, west of `12.6°E` & north of `39.5°N`) | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU`, `NOAA GFS` | Auto Regional ARPA (if `≤ 40 km`) → Elevation-matched Open-Meteo Analysis |
+| **Switzerland / Austria / EU** | Coordinate-matched `ICON-CH1/CH2`, `C-LAEF`, `ICON-D2`, `AROME` | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU`, `NOAA GFS` | MeteoSwiss SwissMetNet / GeoSphere TAWES → Open-Meteo Analysis |
+
+---
+
+## Tech Stack
+
+* **Language:** Kotlin `2.0.21` (JVM Target `17`)
+* **UI:** Jetpack Compose (`compose-bom:2024.10.01`), Material 3, custom `drawWithCache` charts & slippy radar canvas
+* **Persistence:** Room SQLite `2.6.1` (`ksp`), Android Keystore (`AES/GCM/NoPadding`), Storage Access Framework (SAF) `.mbar` backups
+* **Networking & Serialization:** OkHttp `4.12.0`, `kotlinx-serialization-json` `1.7.3`, `kotlinx-coroutines-android` `1.9.0`
+* **Background Work:** AndroidX WorkManager `2.9.1` (dormant unless user opts in)
+* **Android SDK:** `minSdk = 26` (Android 8.0+), `targetSdk = 35`, `compileSdk = 35`
+
+---
+
+## Building, Testing & Installing
+
+### Prerequisites
+* **JDK 17**
+* **Android SDK** (`compileSdk 35`, Android Build-Tools) configured via `ANDROID_HOME` or `local.properties` (`sdk.dir=/path/to/Android/Sdk`)
+
+### Run Unit Tests & Release Lint
+```bash
+./gradlew testDebugUnitTest lintRelease --no-daemon
+```
+
+### Build & Install Debug APK
+```bash
+./gradlew assembleDebug --no-daemon
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+### Build Signed R8-Minified Release APK
+If `MILLIBAR_KEYSTORE_FILE` is set and points to a valid keystore, Gradle signs the release build with your production key; otherwise it falls back to the local debug key for `adb` testing:
+
+```bash
+export MILLIBAR_KEYSTORE_FILE="/path/to/millibar-release.jks"
+export MILLIBAR_KEYSTORE_PASSWORD="your-store-password"
+export MILLIBAR_KEY_ALIAS="millibar"
+export MILLIBAR_KEY_PASSWORD="your-key-password"
+
+./gradlew testDebugUnitTest lintRelease assembleRelease --no-daemon
+```
+
+Output APKs:
+* Debug: `app/build/outputs/apk/debug/app-debug.apk`
+* Release: `app/build/outputs/apk/release/app-release.apk` (~1.9 MB minified)
+
+### Automated GitHub Actions APK Builds
+[`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) runs on every push and pull request:
+* Executes `testDebugUnitTest`, `lintRelease`, `assembleDebug`, and `assembleRelease`.
+* Uploads versioned Debug and Release APKs as downloadable **Workflow Artifacts** on every push.
+* Automatically publishes a **GitHub Release** with attached APKs whenever a version tag (`v0.1`, `v0.2`, `v0.2.1`, etc.) is pushed — the in-app update checker picks these up automatically.
+* Optionally signs release APKs with a production keystore if repository secrets `MILLIBAR_KEYSTORE_BASE64`, `MILLIBAR_KEYSTORE_PASSWORD`, `MILLIBAR_KEY_ALIAS`, and `MILLIBAR_KEY_PASSWORD` are configured.
+
+---
+
+## Documentation Index
+
+Detailed engineering, meteorological, security, and user guides are located under [`docs/`](docs/):
+
+| Document | Contents |
+| --- | --- |
+| [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) | Package layout, unidirectional state flow, Room v3 schema, TTL caching, foreground vs. optional background verification lifecycle, and radar tile rendering pipeline. |
+| [**`docs/METEOROLOGY.md`**](docs/METEOROLOGY.md) | Variable-specific fusion equations, elevation downscaling, live valley inversion detection, 21-day EWMA diurnal self-calibration math, 3D mountain horizon astronomy, and Foehn/Bora diagnostics. |
+| [**`docs/DATA_SOURCES.md`**](docs/DATA_SOURCES.md) | Complete catalog of all 25+ open-data & optional BYOK endpoints, request parameters, freshness/staleness guards, rate limits, and CC-BY 4.0 / ODbL attributions. |
+| [**`docs/SECURITY_AND_PRIVACY.md`**](docs/SECURITY_AND_PRIVACY.md) | Threat model, zero-permission & zero-cloud-backup controls, Android Keystore API key isolation, XXE XML hardening, and full `.mbar` (`MBAR1`) cryptographic envelope specification. |
+| [**`docs/BYOK_AND_BACKUP_GUIDE.md`**](docs/BYOK_AND_BACKUP_GUIDE.md) | Step-by-step instructions for optional Google Weather & Rainbow.ai personal API keys, quota caps, future radar map frames, and exporting/restoring encrypted `.mbar` backups. |
+| [**`CONTRIBUTING.md`**](CONTRIBUTING.md) | Development workflow, coding conventions, testing requirements, and pull request checklist. |
+| [**`SECURITY.md`**](SECURITY.md) | Vulnerability reporting guidelines and security posture summary. |
+
+---
+
+## Open Data Attribution
+
+Millibar relies on publicly funded European meteorological & environmental open data. Full per-source license details are listed in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) and inside the app under **Models → Open Data Sources & Licenses**:
+
+* Weather models, ensembles, air quality, satellite solar & Copernicus DEM via **[Open-Meteo.com](https://open-meteo.com/)** (**CC-BY 4.0**), integrating **DWD**, **ItaliaMeteo / ARPAE**, **MeteoSwiss**, **GeoSphere Austria**, **Météo-France**, **KNMI**, **ECMWF**, **NOAA**, and **EUMETSAT**.
+* German SYNOP observations, MOSMIX, alerts, and 1 km radar via **DWD Open Data / [Bright Sky](https://brightsky.dev/)** (**MIT / DWD GeoNutzV**).
+* Italian regional observations & avalanche bulletins via **ARPA Lombardia**, **Provincia Autonoma di Bolzano (Open Data Hub)**, **MeteoTrentino**, **Meteo 3R (ARPA Piemonte / ARPAL / Valle d'Aosta)**, and **ARPAV Veneto**.
+* Swiss & Austrian observations via **MeteoSwiss OGD** and **GeoSphere Austria Data Hub** (**CC-BY 4.0**).
+* Official severe weather & avalanche warnings via **EUMETNET MeteoAlarm**, **Avalanche.report (Euregio)**, and **Lawinenwarndienst Bayern**.
+* Air quality & aviation observations via **Umweltbundesamt (UBA Germany)**, **Sensor.Community**, and **NOAA AviationWeather**.
+* Radar & base map tiles **© RainViewer**, **© OpenStreetMap contributors (ODbL)**, and optional user-provided **Google Weather** & **Rainbow.ai** keys.
