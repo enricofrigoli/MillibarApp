@@ -151,8 +151,9 @@ Output APKs:
 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) runs on every push and pull request:
 * Executes `testDebugUnitTest`, `lintRelease`, `assembleDebug`, and `assembleRelease`.
 * Uploads versioned Debug and Release APKs as downloadable **Workflow Artifacts** on every push.
-* Automatically publishes a **GitHub Release** with attached APKs whenever a version tag (`v0.1`, `v0.2`, `v0.2.1`, etc.) is pushed — the in-app update checker picks these up automatically.
-* Optionally signs release APKs with a production keystore if repository secrets `MILLIBAR_KEYSTORE_BASE64`, `MILLIBAR_KEYSTORE_PASSWORD`, `MILLIBAR_KEY_ALIAS`, and `MILLIBAR_KEY_PASSWORD` are configured.
+* Automatically publishes a **GitHub Release** with the signed release APK whenever a version tag (`v0.1`, `v0.2`, `v0.2.1`, etc.) is pushed — the in-app update checker picks these up automatically.
+* Signs release APKs with the production keystore from repository secrets `MILLIBAR_KEYSTORE_BASE64`, `MILLIBAR_KEYSTORE_PASSWORD`, `MILLIBAR_KEY_ALIAS`, and `MILLIBAR_KEY_PASSWORD`. Branch builds without these secrets fall back to a throwaway debug key; version-tag builds fail instead, so every published release is signed with the same key and installs as an update.
+* Prints the release signing certificate's SHA-256 digest in each run's summary.
 
 ---
 

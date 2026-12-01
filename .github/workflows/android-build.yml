@@ -49,12 +49,22 @@ jobs:
           echo "MILLIBAR_VERSION_NAME=${VER}" >> "$GITHUB_ENV"
           echo "MILLIBAR_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
-      - name: Decode optional release signing keystore
-        if: ${{ secrets.MILLIBAR_KEYSTORE_BASE64 != '' }}
+      # Secrets can't be used in a step-level `if:`, so the check happens in the shell instead.
+      # Version-tag builds refuse to continue without the release key: a release signed with the
+      # runner's throwaway debug key can't be installed as an update over earlier releases.
+      - name: Decode release signing keystore
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.MILLIBAR_KEYSTORE_BASE64 }}
         run: |
+          if [[ -z "$KEYSTORE_B64" ]]; then
+            if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+              echo "::error::Secret MILLIBAR_KEYSTORE_BASE64 is not set. Refusing to publish a release signed with a throwaway key."
+              exit 1
+            fi
+            echo "::warning::No release keystore configured. The release APK from this run is signed with a throwaway debug key and can't update an installed release."
+            exit 0
+          fi
           echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/millibar-release.jks"
           echo "MILLIBAR_KEYSTORE_FILE=${RUNNER_TEMP}/millibar-release.jks" >> "$GITHUB_ENV"
 
@@ -64,6 +74,18 @@ jobs:
           MILLIBAR_KEY_ALIAS: ${{ secrets.MILLIBAR_KEY_ALIAS }}
           MILLIBAR_KEY_PASSWORD: ${{ secrets.MILLIBAR_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest lintRelease assembleDebug assembleRelease --no-daemon
+
+      # Every published release must show the same SHA-256 digest here, or it won't install as an update.
+      - name: Show release signing certificate
+        shell: bash
+        run: |
+          BUILD_TOOLS=$(ls -d "${ANDROID_HOME}"/build-tools/*/ | sort -V | tail -n1)
+          {
+            echo "### Release APK signing certificate"
+            echo '```'
+            "${BUILD_TOOLS}apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Stage versioned APK outputs
         shell: bash
@@ -98,5 +120,6 @@ jobs:
         with:
           name: Millibar ${{ github.ref_name }}
           generate_release_notes: true
-          prerelease: ${{ startsWith(github.ref_name, 'refs/tags/v0.') }}
-          files: dist/*.apk
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
+          # Release APK only: debug APKs are signed with a per-run throwaway key and can never be updated.
+          files: dist/*-release.apk
