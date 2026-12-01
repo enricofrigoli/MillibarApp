@@ -63,7 +63,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 Millibar works fully without any API keys. Two optional personal keys add extra data sources, and both providers have a free allowance:
 
 * **Rainbow.ai radar:** [sign up at Rainbow.ai](https://developer.rainbow.ai/signup/) for a free key (10,000 calls/month, no credit card). It adds Rainbow's 1 km AI radar nowcast for the next 0–4 hours across Europe, plus future radar frames on the live radar map.
-* **Google weather model:** get a key for the [Google Maps Platform Weather API](https://developers.google.com/maps/documentation/weather). Google includes a monthly free allowance, but you need to enable billing on your Google Cloud project to create the key. It adds Google's forecast to the **Models** tab as an independent benchmark, never blended into Millibar's consensus.
+* **Google weather model:** get a key for the [Google Maps Platform Weather API](https://developers.google.com/maps/documentation/weather). The quickest free option is a **Maps Demo Key**, which needs no billing details (Google intends it for testing, so its limits may change). Alternatively, enable billing on a Google Cloud project for a standard key, which comes with a monthly free allowance. Either way, it adds Google's forecast to the **Models** tab as an independent benchmark, never blended into Millibar's consensus.
 
 Paste each key in **Settings (⚙)** and set a monthly call cap so you stay within the free allowance. Step-by-step instructions are in [`docs/BYOK_AND_BACKUP_GUIDE.md`](docs/BYOK_AND_BACKUP_GUIDE.md).
 
