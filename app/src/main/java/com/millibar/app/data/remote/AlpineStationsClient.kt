@@ -1,5 +1,9 @@
 package com.millibar.app.data.remote
 
+import com.millibar.app.domain.trust.Hourly
+import com.millibar.app.domain.trust.StationHours
+import com.millibar.app.domain.trust.TrustStation
+import com.millibar.app.domain.trust.TrustVariable
 import com.millibar.app.domain.CalibrationEngine
 import com.millibar.app.domain.WeatherFusionEngine
 import com.millibar.app.domain.model.LiveStationKind
@@ -437,6 +441,123 @@ class AlpineStationsClient(
             byScore.firstOrNull { it.first !in chosenSet }?.let { primary += it }
         }
         return primary
+    }
+
+    /**
+     * Hourly temperature, rain and radiation of every GeoSphere TAWES station within [radiusKm], in one request (the service
+     * limits request rates), for the station archive (domain/trust). Throws when GeoSphere does not answer.
+     */
+    suspend fun fetchTawesArchive(lat: Double, lon: Double, radiusKm: Double, from: Instant, to: Instant): Pair<List<TrustStation>, StationHours> =
+        withContext(Dispatchers.IO) {
+            // A list that could not be had is an error, not "no stations": the collector must ask for the period again.
+            val near = loadAustrianCatalog().ifEmpty { throw java.io.IOException("GeoSphere station list unavailable") }
+                .filter { CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) <= radiusKm }
+            if (near.isEmpty()) return@withContext emptyList<TrustStation>() to emptyMap()
+            val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm").withZone(ZoneOffset.UTC)
+            val url = "https://dataset.api.hub.geosphere.at/v1/station/historical/tawes-v1-10min".toHttpUrl().newBuilder()
+                .addQueryParameter("parameters", "TL,RR,GLOW")
+                .addQueryParameter("station_ids", near.joinToString(",") { it.id })
+                .addQueryParameter("start", fmt.format(from))
+                .addQueryParameter("end", fmt.format(to))
+                .build()
+            val body = getOrThrow(url.toString()) ?: return@withContext emptyList<TrustStation>() to emptyMap()
+            val byId = near.associateBy { it.id }
+            val root = json.parseToJsonElement(body).jsonObject
+            val times = root["timestamps"]?.jsonArray.orEmpty().map { java.time.OffsetDateTime.parse(it.jsonPrimitive.content).toEpochSecond() }
+            val stations = ArrayList<TrustStation>(); val hours = HashMap<String, Map<TrustVariable, Map<Long, Double>>>()
+            for (f in root["features"]?.jsonArray.orEmpty()) {
+                val p = f.jsonObject["properties"]?.jsonObject ?: continue
+                val meta = byId[p["station"]?.jsonPrimitive?.contentOrNull] ?: continue
+                val params = p["parameters"]?.jsonObject ?: continue
+                // Each value closes its ten minutes at its time stamp (dev app GeoSphere.parseReadings).
+                fun series(k: String) = params[k]?.jsonObject?.get("data")?.jsonArray.orEmpty()
+                    .mapIndexedNotNull { i, x -> x.jsonPrimitive.doubleOrNull?.let { v -> times.getOrNull(i)?.let { it to v } } }
+                val byVar = HashMap<TrustVariable, Map<Long, Double>>()
+                Hourly.points(series("TL")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.TEMPERATURE] = it }
+                Hourly.sums(series("RR").filter { it.second >= 0.0 }).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
+                Hourly.means(series("GLOW")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
+                if (byVar.isEmpty()) continue
+                stations += TrustStation("at_${meta.id}", meta.lat, meta.lon, meta.elevationM)
+                hours["at_${meta.id}"] = byVar
+            }
+            stations to hours
+        }
+
+    /**
+     * Today's ten-minute values (since 00:00 UTC, checked 2 Dec 2026) of up to [most] SwissMetNet stations within [radiusKm]
+     * (MeteoSwiss's "now" files, all UTC, each value closing its ten minutes), as hourly values for the station archive
+     * (domain/trust). Longer history is only in whole-year files of about 1 MB per station, which are not fetched.
+     */
+    suspend fun fetchSmnArchive(lat: Double, lon: Double, radiusKm: Double, most: Int = 12): Pair<List<TrustStation>, StationHours> =
+        withContext(Dispatchers.IO) {
+            val near = loadSmnStations().ifEmpty { throw java.io.IOException("MeteoSwiss station list unavailable") }
+                .map { it to CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) }
+                .filter { it.second <= radiusKm }.sortedBy { it.second }.take(most).map { it.first }
+            val stations = ArrayList<TrustStation>(); val hours = HashMap<String, Map<TrustVariable, Map<Long, Double>>>()
+            val format = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+            for (meta in near) {
+                val abbr = meta.abbr.lowercase()
+                val body = getOrThrow("https://data.geo.admin.ch/ch.meteoschweiz.ogd-smn/$abbr/ogd-smn_${abbr}_t_now.csv") ?: continue
+                val lines = body.lineSequence().filter { it.isNotBlank() }.toList()
+                if (lines.size < 2) continue
+                val head = lines.first().split(";").map { it.trim() }
+                val rows = lines.drop(1).map { head.zip(it.split(";").map { c -> c.trim() }).toMap() }
+                fun series(k: String) = rows.mapNotNull { r ->
+                    val t = runCatching { LocalDateTime.parse(r.getValue("reference_timestamp"), format).toEpochSecond(ZoneOffset.UTC) }.getOrNull() ?: return@mapNotNull null
+                    r[k]?.toDoubleOrNull()?.let { t to it }
+                }
+                val byVar = HashMap<TrustVariable, Map<Long, Double>>()
+                Hourly.points(series("tre200s0")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.TEMPERATURE] = it }
+                Hourly.sums(series("rre150z0").filter { it.second >= 0.0 }).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
+                Hourly.means(series("gre000z0")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
+                if (byVar.isEmpty()) continue
+                stations += TrustStation("ch_${meta.abbr}", meta.lat, meta.lon, meta.elevationM)
+                hours["ch_${meta.abbr}"] = byVar
+            }
+            stations to hours
+        }
+
+    /**
+     * The body, or null for a file that does not exist (404; data.geo.admin.ch answers 403 for a missing file, checked
+     * 2 Dec 2026). Throws on any other failure, so the collector asks again.
+     */
+    private fun getOrThrow(url: String): String? {
+        val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.1 (personal-weather-app)").build()
+        return httpClient.newCall(req).execute().use { resp ->
+            when {
+                resp.code == 404 || (resp.code == 403 && resp.request.url.host == "data.geo.admin.ch") -> null
+                !resp.isSuccessful -> throw java.io.IOException("${resp.code} ${resp.request.url.host}")
+                else -> resp.body?.bytes()?.let { String(it, Charsets.UTF_8) } ?: throw java.io.IOException("empty reply")
+            }
+        }
+    }
+
+    @Volatile
+    private var smnStationsCache: List<SwissStationMeta>? = null
+
+    /** MeteoSwiss's list of SwissMetNet weather stations (Latin-1), the ones with "now" files; the automatic-network list also holds rain-only stations. */
+    private fun loadSmnStations(): List<SwissStationMeta> {
+        smnStationsCache?.let { return it }
+        val body = executeGet("https://data.geo.admin.ch/ch.meteoschweiz.ogd-smn/ogd-smn_meta_stations.csv", iso88591) ?: return emptyList()
+        val lines = body.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.size < 2) return emptyList()
+        val head = splitSemicolonCsv(lines.first())
+        fun col(n: String) = head.indexOf(n)
+        val (a, h, la, lo) = listOf(col("station_abbr"), col("station_height_masl"), col("station_coordinates_wgs84_lat"), col("station_coordinates_wgs84_lon"))
+        if (listOf(a, h, la, lo).any { it < 0 }) return emptyList()
+        val name = col("station_name")
+        val parsed = lines.drop(1).mapNotNull { line ->
+            val c = splitSemicolonCsv(line)
+            SwissStationMeta(
+                abbr = c.getOrNull(a)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null,
+                name = c.getOrNull(name).orEmpty(),
+                lat = c.getOrNull(la)?.toDoubleOrNull() ?: return@mapNotNull null,
+                lon = c.getOrNull(lo)?.toDoubleOrNull() ?: return@mapNotNull null,
+                elevationM = c.getOrNull(h)?.toDoubleOrNull() ?: return@mapNotNull null,
+            )
+        }
+        if (parsed.isNotEmpty()) smnStationsCache = parsed
+        return parsed
     }
 
     private fun loadSwissCatalog(): List<SwissStationMeta> {

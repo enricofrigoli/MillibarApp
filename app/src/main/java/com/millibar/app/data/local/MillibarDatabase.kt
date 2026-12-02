@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ForecastSnapshotEntity::class,
         ObservedGroundTruthEntity::class,
         ModelCalibrationEntity::class,
+        StationHourEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class MillibarDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class MillibarDatabase : RoomDatabase() {
     abstract fun snapshotDao(): SnapshotDao
     abstract fun groundTruthDao(): GroundTruthDao
     abstract fun calibrationDao(): CalibrationDao
+    abstract fun stationHourDao(): StationHourDao
 
     companion object {
         private val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -36,13 +38,23 @@ abstract class MillibarDatabase : RoomDatabase() {
             }
         }
 
+        /** The on-device station archive for the station checks (domain/trust). Nothing existing changes. */
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `station_hours` (`station` TEXT NOT NULL, `variable` TEXT NOT NULL, `day` INTEGER NOT NULL, " +
+                        "`hours` BLOB NOT NULL, PRIMARY KEY(`station`, `variable`, `day`))",
+                )
+            }
+        }
+
         fun build(context: Context): MillibarDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 MillibarDatabase::class.java,
                 "millibar.db",
             )
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

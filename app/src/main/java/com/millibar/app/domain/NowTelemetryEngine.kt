@@ -54,8 +54,9 @@ object NowTelemetryEngine {
         val effectiveLapseRate = lapseEstimate?.rateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
 
         // 1. Pick authoritative elevation-matched reference station (<= 40 km) for Model-vs-Reality audit
+        // Stations the on-device checks hold under suspicion are never the reference (dev app NowPanel.decide).
         val freshStations = stations.filter {
-            it.temperatureC != null && abs(nowEpochSec - it.observedAtEpochSec) <= 4 * 3600L
+            it.temperatureC != null && !it.suspect && abs(nowEpochSec - it.observedAtEpochSec) <= 4 * 3600L
         }
         val refStation = freshStations
             .filter {

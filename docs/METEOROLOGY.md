@@ -44,6 +44,32 @@ $$\text{score}(s) = d_{\text{km}}(s) + 0.05\,|z_s - z_{\text{city}}| + 0.1\,\max
 
 An airport METAR within `5 km` and `50 m` of a national station is the same air and is merged onto it.
 
+### Station Trust (On-Device Checks)
+Ported from the dev app ([`domain/trust`](../app/src/main/java/com/millibar/app/domain/trust)). Millibar keeps an hourly archive of the stations around each saved place (`station_hours`, 70 days): what every live refresh fetches, plus the history DWD (Bright Sky), MeteoHub, GeoSphere and MeteoSwiss serve without a login (see DATA_SOURCES). From 60 days of it, each station is compared with up to eight neighbours within `60 km` and `150 m` of height (moved to its height at `0.65°/100 m`) and with the sun:
+
+| Check | Fault it looks for | Limit (dev app) |
+| --- | --- | --- |
+| Stuck | The same value for 12 hours (36 for whole-degree airport reports) | — |
+| Neighbours | The last day off its own usual difference to the neighbours | `3.3°` (`5°` before the usual difference is known) |
+| Step | The last 14 days against the 46 before | `1.3°` |
+| Overheating | Warmer on clear middays than on dull ones, against the neighbours | `1.0°` |
+| Clock | Hourly radiation against the sun's height, or the temperature curve against the neighbours | correlation gain `0.03` |
+| Rain total | 30-day rain below 20% or above 5× the neighbours' | — |
+| Now | The current reading more than `9°` from at least five neighbours (needs no history) | `9°` |
+
+In mountains every limit compared with neighbours widens to four robust standard deviations of the same figure over the area. A failed check makes the station **suspect**: it leaves the pooled correction and is never the reference or the Forecast tab's station. Fewer than five comparable neighbours or under about a month of history leave it **not verifiable**. Not ported: the models as witnesses for stations without neighbours (needs an archive of forecasts at every station).
+
+**Millibar deviation:** the neighbour-based clock check needs a gain of `0.03` instead of the dev app's `0.01` (flat German land). In the Lombardy replay `0.01` caused 706 of the 779 false ratings at healthy stations; with `0.03` false ratings fell from 5.7% to 3.4% of all ratings, and an injected two-hour clock error was still found at once. Most of the rest is one station, Sellero (1000 m, Val Camonica), whose daily peak comes three hours before its neighbours' on a sunny slope: it is held suspect with a "clock early" reason that is not literally true.
+
+**Replay** (`TrustReplayTest`, dev app data: 37 Lombardy and 10 Black Forest stations, 20 Aug – 20 Nov 2026, the pooled correction now to +12 h at healthy stations):
+
+| | Clean data, pool + trust vs. pool | With faults at 4 stations per area, pool + trust vs. pool |
+| --- | --- | --- |
+| Lombardy | −0.5% now, −0.1% at +1–3 h, ±0.1% later | −0.6% now, −1.4% at +1–3 h, −0.7% at +4–6 h |
+| Black Forest | 0.0% (nothing held suspect) | −30% now, −23% at +1–3 h, −11% at +4–6 h |
+
+Injected faults: a frozen sensor was found within half a day in both areas, a clock two hours late at once in Lombardy; a `+2°` step was not found in either area and a `+3°` sun error only after 40 days in Lombardy, never in the Black Forest, where few stations have five neighbours within 150 m. The app's real networks are denser than these sets (16 DWD stations, dozens of MeteoHub stations), so they reach the five neighbours more often; the replay cannot show how much more.
+
 ---
 
 ## 3. Variable-Specific Fusion Mathematics

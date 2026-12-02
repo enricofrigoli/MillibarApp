@@ -10,6 +10,7 @@ import com.millibar.app.data.remote.GoogleWeatherClient
 import com.millibar.app.data.remote.ItalianArpaClient
 import com.millibar.app.data.remote.MetarClient
 import com.millibar.app.data.remote.MeteoHubClient
+import com.millibar.app.data.trust.StationTrustKeeper
 import com.millibar.app.data.remote.MeteoAlarmClient
 import com.millibar.app.data.remote.OfficialAirQualityClient
 import com.millibar.app.data.remote.OpenMeteoClient
@@ -59,13 +60,16 @@ class MillibarApp : Application() {
         val startupLang = I18n.applyPreference(apiKeysStore.currentSnapshot().languagePref)
         setActiveAppLocale(startupLang)
 
+        val brightSky = BrightSkyClient(httpClient, json)
+        val alpineStations = AlpineStationsClient(httpClient, json)
+        val meteoHub = MeteoHubClient(httpClient, json)
         repository = WeatherRepository(
             db = database,
             openMeteo = OpenMeteoClient(httpClient, json),
-            brightSky = BrightSkyClient(httpClient, json),
+            brightSky = brightSky,
             meteoAlarm = MeteoAlarmClient(httpClient, json),
             italianArpa = ItalianArpaClient(httpClient, json),
-            alpineStations = AlpineStationsClient(httpClient, json),
+            alpineStations = alpineStations,
             metarClient = MetarClient(httpClient, json),
             sensorCommunityClient = SensorCommunityClient(httpClient, json),
             officialAqClient = OfficialAirQualityClient(httpClient, json),
@@ -79,7 +83,13 @@ class MillibarApp : Application() {
             onBackgroundSyncChanged = { enabled ->
                 if (enabled) CalibrationWorker.schedule(this) else CalibrationWorker.cancel(this)
             },
-            meteoHub = MeteoHubClient(httpClient, json),
+            meteoHub = meteoHub,
+            stationTrust = StationTrustKeeper(
+                this,
+                database.stationHourDao(),
+                StationTrustKeeper.sources(brightSky, meteoHub, alpineStations),
+                json,
+            ),
         )
         if (apiKeysStore.currentSnapshot().backgroundSyncEnabled) {
             CalibrationWorker.schedule(this)

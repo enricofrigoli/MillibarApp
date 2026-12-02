@@ -16,9 +16,10 @@ app/src/main/java/com/millibar/app/
 │   ├── local/
 │   │   ├── ApiKeysStore.kt          # Thread-safe Android Keystore (AES-GCM) BYOK store, O(1) masked previews, monthly caps, background sync preference
 │   │   ├── EncryptedBackupManager.kt# Portable MBAR1 binary envelope (PBKDF2-HMAC-SHA256 + AES-256-GCM over GZIP JSON)
-│   │   ├── Entities.kt              # Room SQLite v3 entities (6 tables)
+│   │   ├── Entities.kt              # Room SQLite v4 entities (7 tables)
 │   │   ├── Daos.kt                  # Room DAOs with transactional backup/restore & matured snapshot queries
-│   │   └── MillibarDatabase.kt      # Room database v3 with non-destructive MIGRATION_1_2 and MIGRATION_2_3
+│   │   ├── RoomDayStore.kt          # The station archive's rows (24 floats per station, variable and UTC day)
+│   │   └── MillibarDatabase.kt      # Room database v4 with non-destructive MIGRATION_1_2, MIGRATION_2_3 and MIGRATION_3_4
 │   ├── remote/
 │   │   ├── OpenMeteoClient.kt       # Multi-model NWP (twin names merged per model), minutely_15, previous runs, model temperature at pooled stations, CAMS AQ, Meteosat solar, DEM horizon, geocoding
 │   │   ├── BrightSkyClient.kt       # DWD SYNOP current/past, DWD temperature-station list (pooling), MOSMIX, DWD alerts, 1 km 5-min radar nowcast
@@ -31,6 +32,8 @@ app/src/main/java/com/millibar/app/
 │   │   ├── RadarMapClient.kt        # RainViewer metadata + OSM/RainViewer/Rainbow.ai Web-Mercator tile loader with LruCache
 │   │   ├── GoogleWeatherClient.kt   # Optional BYOK Google Weather v1 benchmark (X-Goog-Api-Key + Cache-Control: no-store)
 │   │   └── RainbowAiClient.kt       # Optional BYOK Rainbow.ai 0-4h minute-by-minute precip nowcast (Cache-Control: no-store)
+│   ├── trust/
+│   │   └── StationTrustKeeper.kt    # Fills each place's station archive (live readings + DWD, MeteoHub, GeoSphere, MeteoSwiss history) and rates its stations
 │   ├── repository/
 │   │   └── WeatherRepository.kt     # Central coordinator: parallel async fan-out, caching, station deduplication, verification, .mbar export/import
 │   └── worker/
@@ -41,7 +44,9 @@ app/src/main/java/com/millibar/app/
 │   │   ├── Statistics.kt            # Shipped error statistics (statistics.json): minimum-variance weights, calibrated ranges, daily rain chance
 │   │   ├── SpreadModel.kt, Weights.kt, Merge.kt # Range model, weight solver, merging a model's Open-Meteo names
 │   │   ├── Pooling.kt               # Kriging-style pooling of station errors (Anchoring, CurrentAdjustment)
-│   │   └── StationErrors.kt         # Pool candidates (60 km, gross-error check, network twins) and their errors against the models
+│   │   ├── StationErrors.kt         # Pool candidates (60 km, gross-error check, network twins, suspect stations left out) and their errors against the models
+│   │   └── Sunshine.kt              # Daily sunshine hours: the models' median times the measured share
+│   ├── trust/                       # Ported from the dev app: on-device station checks (Trust, TrustService, StationArchive, Collector)
 │   ├── RegionResolver.kt            # Sub-region classifier, model roster (every distinct Open-Meteo model), country default timezones
 │   ├── CalibrationEngine.kt         # 21-day EWMA verification records for the scorecard, station selection score, live vertical lapse rate
 │   ├── WeatherFusionEngine.kt       # Core variable-specific multi-model fusion (measured weights, pooled corrections), daily aggregation, disagreement highlights, 15-min nowcast cross-fade
@@ -81,9 +86,9 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 
 ---
 
-## 3. Room SQLite v3 Schema & Caching Strategy
+## 3. Room SQLite v4 Schema & Caching Strategy
 
-[`MillibarDatabase`](../app/src/main/java/com/millibar/app/data/local/MillibarDatabase.kt) runs at `version = 3` with explicit non-destructive migrations (`MIGRATION_1_2`, `MIGRATION_2_3`) and **no** `.fallbackToDestructiveMigration()`, ensuring user cities and EWMA calibration histories are never silently wiped on upgrade.
+[`MillibarDatabase`](../app/src/main/java/com/millibar/app/data/local/MillibarDatabase.kt) runs at `version = 4` with explicit non-destructive migrations (`MIGRATION_1_2`, `MIGRATION_2_3`, `MIGRATION_3_4`, which only adds `station_hours`) and **no** `.fallbackToDestructiveMigration()`, ensuring user cities and EWMA calibration histories are never silently wiped on upgrade.
 
 ### Tables
 
@@ -94,6 +99,7 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 | `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, and merged past-24h observed history. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
 | `forecast_snapshots` | `(locationId, modelId, targetEpochHour, leadBucketHours)` | Immutable `+24h` and `+48h` forecasts captured at `00/06/12/18 UTC` synoptic hours for every active model (including `GOOGLE_WEATHER` when configured). Indexed on `(locationId, verified, targetEpochHour)`. | Pruned after **45 days** |
 | `observed_ground_truth` | `(locationId, epochHour)` | Historical hourly observations fetched from DWD SYNOP, Italian ARPA, MeteoSwiss, GeoSphere AT, or Open-Meteo Analysis. | Pruned after **45 days** |
+| `station_hours` | `(station, variable, day)` | The on-device station archive for the station checks (`domain/trust`): one UTC day of hourly temperature, rain or radiation per station as 24 floats. Keyed by station id, shared by all saved places; not part of backups. | Pruned after **70 days** |
 | `model_calibration_stats` | `(locationId, modelId, variable)` | Rolling 21-day EWMA `sampleCount`, `ewmaBias`, `ewmaMae`, `ewmaRmseSq`, and `lastVerifiedEpochSec`. Stores standard `WeatherVariable` names plus `TEMPERATURE_DAY` and `TEMPERATURE_NIGHT` without requiring schema changes. | Permanent until user resets city |
 
 ### Persistent Copernicus 3D Horizon Cache

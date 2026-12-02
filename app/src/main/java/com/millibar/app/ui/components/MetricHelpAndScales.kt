@@ -399,6 +399,20 @@ object MetricHelpCatalog {
             ),
         )
 
+    val STATION_TRUST: MetricHelpTopic
+        get() = MetricHelpTopic(
+            title = tr("Trust in a Station", "Vertrauen in eine Station", "Affidabilità di una stazione"),
+            summary = tr(
+                "Millibar compares each station with its neighbours and with the sun, using the history it keeps on this phone. It looks for a sensor that overheats in sunshine, a sudden change, a stuck value and a wrong clock. Only stations within 60 km and 150 m of height are compared, and in mountains the limits widen, because real weather differs there. Healthy stations are still flagged now and then, and small errors stay unseen. No check can prove that a station is right.",
+                "Millibar vergleicht jede Station mit ihren Nachbarn und mit der Sonne, anhand des Verlaufs auf diesem Telefon. Gesucht wird nach einem Sensor, der in der Sonne überhitzt, einem plötzlichen Sprung, einem festsitzenden Wert und einer falschen Uhr. Verglichen werden nur Stationen innerhalb von 60 km und 150 m Höhe, und im Gebirge weiten sich die Grenzen, weil das Wetter dort wirklich verschieden ist. Gesunde Stationen werden trotzdem ab und zu verdächtigt, und kleine Fehler bleiben unentdeckt. Keine Prüfung kann beweisen, dass eine Station richtig misst.",
+                "Millibar confronta ogni stazione con le vicine e con il sole, usando lo storico tenuto su questo telefono. Cerca un sensore che si scalda al sole, un salto improvviso, un valore bloccato e un orologio sbagliato. Si confrontano solo stazioni entro 60 km e 150 m di quota, e in montagna i limiti si allargano, perché lì il tempo è davvero diverso. Anche stazioni sane vengono segnalate ogni tanto, e i piccoli errori non si vedono. Nessun controllo può dimostrare che una stazione sia giusta.",
+            ),
+            scaleGuide = listOf(
+                tr("Under suspicion: the station does not correct the forecast and is never the main figure. It stays in this list.", "Unter Verdacht: Die Station korrigiert die Prognose nicht und steht nie vorn. In dieser Liste bleibt sie sichtbar.", "Sospetta: la stazione non corregge la previsione e non è mai in primo piano. Resta visibile in questo elenco."),
+                tr("Cannot be verified: fewer than five comparable stations, or less than about a month of history on this phone.", "Nicht überprüfbar: weniger als fünf vergleichbare Stationen oder weniger als etwa einen Monat Verlauf auf diesem Telefon.", "Non verificabile: meno di cinque stazioni confrontabili, o meno di circa un mese di storico su questo telefono."),
+            ),
+        )
+
     val SELF_CALIBRATION: MetricHelpTopic
         get() = MetricHelpTopic(
             title = tr("On-Device Verification & Station Correction", "Lokale Verifikation & Stationskorrektur", "Verifica locale e correzione dalle stazioni"),

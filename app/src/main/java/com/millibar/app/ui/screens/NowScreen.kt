@@ -1,5 +1,10 @@
 package com.millibar.app.ui.screens
 
+import com.millibar.app.domain.trust.TrustLevel
+import com.millibar.app.domain.trust.TrustCheck
+import com.millibar.app.domain.trust.Trust
+import com.millibar.app.domain.trust.Outcome
+import com.millibar.app.domain.trust.Evidence
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -846,6 +851,7 @@ private fun NearbyStationsCard(
     SurfaceCard(
         title = tr("Nearby Live Stations (≤ 40 km)", "Live-Stationen im Umkreis (≤ 40 km)", "Stazioni live vicine (≤ 40 km)") +
             (subtitle?.let { " · $it" } ?: ""),
+        helpTopic = MetricHelpCatalog.STATION_TRUST,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             stations.forEachIndexed { idx, st ->
@@ -886,6 +892,15 @@ private fun NearbyStationsCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            stationTrustText(st)?.let { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (st.suspect) AmberWarm else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -1694,4 +1709,78 @@ private fun AqMiniPill(
 private fun signed(value: Double, decimals: Int): String {
     val sign = if (value >= 0.0) "+" else ""
     return "$sign${"%.${decimals}f".format(value)}"
+}
+
+/** The on-device checks' verdict on a station's temperature, in a sentence (dev app Format.trustText). Null where the checks do not look. */
+private fun stationTrustText(st: LiveStationReading): String? {
+    if (!st.trustChecked) return null
+    val r = st.trust ?: return tr(
+        "Not checked yet. Millibar needs at least a day of its own history.",
+        "Noch nicht geprüft. Millibar braucht mindestens einen Tag eigenen Verlauf.",
+        "Non ancora controllata. A Millibar serve almeno un giorno di storico proprio.",
+    )
+    val d = r.days; val n = r.neighbours
+    val days = tr("$d ${plural(d, "day", "days")}", "$d ${plural(d, "Tag", "Tage")}", "$d ${plural(d, "giorno", "giorni")}")
+    val near = tr(
+        "$n ${plural(n, "comparable station", "comparable stations")}",
+        "$n ${plural(n, "vergleichbare Station", "vergleichbare Stationen")}",
+        "$n ${plural(n, "stazione confrontabile", "stazioni confrontabili")}",
+    )
+    return when (r.level) {
+        TrustLevel.GOOD -> tr("No fault found ($days of history, $near).", "Kein Fehler gefunden ($days Verlauf, $near).", "Nessun difetto trovato ($days di storico, $near).")
+        TrustLevel.NOT_VERIFIABLE -> when {
+            n < Trust.NEIGHBOURS -> tr(
+                "Cannot be verified: too few comparable stations ($near, five are needed).",
+                "Nicht überprüfbar: zu wenige vergleichbare Stationen ($near, fünf sind nötig).",
+                "Non verificabile: troppo poche stazioni confrontabili ($near, ne servono cinque).",
+            )
+            d < 31 -> tr(
+                "Cannot be verified yet: $days of history, about a month is needed.",
+                "Noch nicht überprüfbar: $days Verlauf, etwa ein Monat ist nötig.",
+                "Non ancora verificabile: $days di storico, serve circa un mese.",
+            )
+            else -> tr(
+                "Cannot be verified now: gaps in its recent reports ($days of history, $near).",
+                "Derzeit nicht überprüfbar: Lücken in den letzten Meldungen ($days Verlauf, $near).",
+                "Al momento non verificabile: vuoti nei dati recenti ($days di storico, $near).",
+            )
+        }
+        TrustLevel.SUSPECT -> (listOf(tr("Under suspicion.", "Unter Verdacht.", "Sospetta.")) +
+            r.evidence.filter { it.outcome == Outcome.FAILED }.map(::trustFailure)).joinToString(" ")
+    }
+}
+
+private fun trustFailure(e: Evidence): String {
+    val x = e.amount ?: 0.0
+    val size = "%.1f".format(abs(x))
+    return when (e.check) {
+        TrustCheck.STUCK -> tr("The value has not moved for at least twelve hours.", "Der Wert hat sich mindestens zwölf Stunden lang nicht bewegt.", "Il valore è fermo da almeno dodici ore.")
+        TrustCheck.NEIGHBOURS -> if (x > 0) {
+            tr("Over the last day it was $size° warmer than it usually is compared with its neighbours.", "Im letzten Tag war sie $size° wärmer, als sie es im Vergleich zu den Nachbarn sonst ist.", "Nell'ultimo giorno era $size° più calda di quanto sia di solito rispetto alle vicine.")
+        } else {
+            tr("Over the last day it was $size° colder than it usually is compared with its neighbours.", "Im letzten Tag war sie $size° kälter, als sie es im Vergleich zu den Nachbarn sonst ist.", "Nell'ultimo giorno era $size° più fredda di quanto sia di solito rispetto alle vicine.")
+        }
+        TrustCheck.STEP -> tr("Its level changed by $size° within the last weeks.", "Ihr Niveau hat sich in den letzten Wochen um $size° geändert.", "Il suo livello è cambiato di $size° nelle ultime settimane.")
+        TrustCheck.OVERHEATING -> if (x > 0) {
+            tr("It runs $size° too warm on clear days.", "An klaren Tagen misst sie $size° zu warm.", "Nei giorni sereni misura $size° in più.")
+        } else {
+            tr("It runs $size° too cold on clear days.", "An klaren Tagen misst sie $size° zu kalt.", "Nei giorni sereni misura $size° in meno.")
+        }
+        TrustCheck.CLOCK -> {
+            val h = abs(x).roundToInt()
+            if (x > 0) {
+                tr("Its clock seems $h ${plural(h, "hour", "hours")} late.", "Ihre Uhr scheint $h ${plural(h, "Stunde", "Stunden")} nachzugehen.", "Il suo orologio sembra indietro di $h ${plural(h, "ora", "ore")}.")
+            } else {
+                tr("Its clock seems $h ${plural(h, "hour", "hours")} early.", "Ihre Uhr scheint $h ${plural(h, "Stunde", "Stunden")} vorzugehen.", "Il suo orologio sembra avanti di $h ${plural(h, "ora", "ore")}.")
+            }
+        }
+        TrustCheck.RAIN_TOTAL -> "%.0f".format(x * 100).let { p ->
+            tr("It reported $p % of the rain of its neighbours in 30 days.", "Sie meldete in 30 Tagen $p % des Regens ihrer Nachbarn.", "In 30 giorni ha registrato il $p % della pioggia delle vicine.")
+        }
+        TrustCheck.NOW -> if (x > 0) {
+            tr("Its current reading is $size° warmer than its neighbours'.", "Ihr aktueller Wert ist $size° wärmer als der ihrer Nachbarn.", "Il valore attuale è $size° più caldo di quello delle vicine.")
+        } else {
+            tr("Its current reading is $size° colder than its neighbours'.", "Ihr aktueller Wert ist $size° kälter als der ihrer Nachbarn.", "Il valore attuale è $size° più freddo di quello delle vicine.")
+        }
+    }
 }

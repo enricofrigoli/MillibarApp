@@ -5,6 +5,8 @@ import com.millibar.app.domain.model.LiveStationKind
 import com.millibar.app.domain.model.LiveStationReading
 import com.millibar.app.domain.model.ModelId
 import com.millibar.app.domain.model.WeatherVariable
+import com.millibar.app.domain.trust.TrustBook
+import com.millibar.app.domain.trust.TrustVariable
 
 /**
  * Turns live station readings into current-error samples for [CurrentAdjustment]: each station's latest temperature
@@ -17,10 +19,14 @@ object StationErrors {
     const val MOST = 12
     private const val MAX_AGE_SEC = 3 * 3600L
 
-    /** Official stations with a fresh temperature and a known height, nearest first, airports next to a national station dropped. */
-    fun candidates(stations: List<LiveStationReading>, nowEpochSec: Long): List<LiveStationReading> {
+    /**
+     * Official stations with a fresh temperature and a known height, nearest first, airports next to a national station
+     * dropped, and stations the on-device checks hold under suspicion ([trust], keyed by station id) left out.
+     */
+    fun candidates(stations: List<LiveStationReading>, nowEpochSec: Long, trust: TrustBook = TrustBook.EMPTY): List<LiveStationReading> {
         val fresh = stations.filter {
             it.kind.isOfficialReference && it.temperatureC != null && it.elevationM != null && it.distanceKm <= POOL_KM &&
+                !trust.suspect(it.id, TrustVariable.TEMPERATURE) &&
                 it.observedAtEpochSec <= nowEpochSec + 600 && nowEpochSec - it.observedAtEpochSec <= MAX_AGE_SEC
         }.distinctBy { it.id }
         fun site(r: LiveStationReading) = Site(r.id, r.lat, r.lon, r.elevationM!!)
@@ -50,19 +56,28 @@ object StationErrors {
      * The dev app's station check that needs no history (TrustService.outliersNow): a reading more than 9° from the median
      * of at least five comparable neighbours (within 60 km and 150 m, reported within 45 minutes, moved to the station's
      * height with a standard lapse rate) is dropped. The checks that need a station's past (stuck sensor, sudden step,
-     * overheating in the sun, wrong clock) need an on-device archive that Millibar does not keep.
+     * overheating in the sun, wrong clock) are in domain/trust.
      */
-    fun dropGrossErrors(stations: List<LiveStationReading>): List<LiveStationReading> = stations.filter { s ->
+    fun dropGrossErrors(stations: List<LiveStationReading>): List<LiveStationReading> = stations.filter { s -> grossError(s, stations) == null }
+
+    /** Stations whose current reading is a gross error, with how far it lies from the neighbours (positive: too warm). */
+    fun grossErrors(stations: List<LiveStationReading>): Map<String, Double> {
+        val usable = stations.filter { it.temperatureC != null && it.elevationM != null }
+        return usable.mapNotNull { s -> grossError(s, usable)?.let { s.id to it } }.toMap()
+    }
+
+    private fun grossError(s: LiveStationReading, stations: List<LiveStationReading>): Double? {
         val n = stations.filter { o ->
             o.id != s.id && kotlin.math.abs(o.elevationM!! - s.elevationM!!) <= NEIGHBOUR_HEIGHT &&
                 Anchoring.km(Site(s.id, s.lat, s.lon, s.elevationM), Site(o.id, o.lat, o.lon, o.elevationM)) in 0.1..NEIGHBOUR_KM &&
                 kotlin.math.abs(o.observedAtEpochSec - s.observedAtEpochSec) <= 45 * 60
         }.sortedBy { Anchoring.km(Site(s.id, s.lat, s.lon, s.elevationM!!), Site(it.id, it.lat, it.lon, it.elevationM!!)) + kotlin.math.abs(it.elevationM!! - s.elevationM) * 0.05 }
             .take(NEIGHBOURS_USED)
-        if (n.size < Anchoring.MINIMUM_STATIONS) return@filter true
+        if (n.size < Anchoring.MINIMUM_STATIONS) return null
         val moved = n.map { it.temperatureC!! + LAPSE_PER_M * (it.elevationM!! - s.elevationM!!) }.sorted()
         val median = if (moved.size % 2 == 1) moved[moved.size / 2] else (moved[moved.size / 2 - 1] + moved[moved.size / 2]) / 2
-        kotlin.math.abs(s.temperatureC!! - median) <= GROSS_ERROR_C
+        val d = s.temperatureC!! - median
+        return if (kotlin.math.abs(d) > GROSS_ERROR_C) d else null
     }
 
     /** The models whose values the samples need: those with shipped figures (ICON-CH1 joins ICON-CH2's vote). */

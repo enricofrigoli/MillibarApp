@@ -1,5 +1,6 @@
 package com.millibar.app.data.remote
 
+import com.millibar.app.domain.trust.TrustVariable
 import com.millibar.app.domain.model.CurrentObservation
 import com.millibar.app.domain.model.LiveStationKind
 import com.millibar.app.domain.model.LiveStationReading
@@ -355,6 +356,31 @@ class BrightSkyClient(
             DwdTemperatureStation(p[0], name, p[4].toDoubleOrNull() ?: return@mapNotNull null, p[5].toDoubleOrNull() ?: return@mapNotNull null, p[3].toDoubleOrNull() ?: return@mapNotNull null)
         }.toList()
 
+        /**
+         * Bright Sky's hourly records for one station (dev app BrightSky.parseWeather): temperature at the label, rain and
+         * solar energy over the hour before it (kWh/m² in the hour, x1000 = mean W/m²). A value Bright Sky filled in from
+         * another station (fallback_source_ids) is left out rather than credited to the wrong one.
+         */
+        internal fun parseHourlyHistory(body: String, stationId: String): Map<TrustVariable, Map<Long, Double>> {
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(body).jsonObject
+            val own = root["sources"]?.jsonArray.orEmpty().map { it.jsonObject }
+                .filter { it["dwd_station_id"]?.jsonPrimitive?.contentOrNull == stationId && it["observation_type"]?.jsonPrimitive?.contentOrNull != "forecast" }
+                .mapNotNull { it["id"]?.jsonPrimitive?.intOrNull }.toSet()
+            val out = TrustVariable.entries.associateWith { HashMap<Long, Double>() }
+            for (e in root["weather"]?.jsonArray.orEmpty()) {
+                val o = e.jsonObject
+                if (o["source_id"]?.jsonPrimitive?.intOrNull !in own) continue
+                val t = runCatching { java.time.OffsetDateTime.parse(o.getValue("timestamp").jsonPrimitive.content).toEpochSecond() }.getOrNull() ?: continue
+                if (t % 3600L != 0L) continue
+                val fallback = o["fallback_source_ids"] as? kotlinx.serialization.json.JsonObject
+                fun v(key: String) = if (fallback?.containsKey(key) == true) null else o[key]?.jsonPrimitive?.doubleOrNull
+                v("temperature")?.let { out.getValue(TrustVariable.TEMPERATURE)[t] = it }
+                v("precipitation")?.takeIf { it >= 0.0 }?.let { out.getValue(TrustVariable.RAIN)[t] = it }
+                v("solar")?.takeIf { it >= 0.0 }?.let { out.getValue(TrustVariable.RADIATION)[t] = it * 1000.0 }
+            }
+            return out.filterValues { it.isNotEmpty() }
+        }
+
         /** DWD RADARCOMP RV 1x1 km composite covers Germany, Benelux, Switzerland, Austria & N. Alps. */
         fun supportsDwdRadarGrid(lat: Double, lon: Double): Boolean =
             lat in 46.0..55.5 && lon in 5.5..16.0
@@ -473,6 +499,41 @@ class BrightSkyClient(
                     }
                 }.awaitAll().filterNotNull()
             }
+        }
+
+    /**
+     * DWD stations with a temperature sensor within [maxKm], nearest first, for the on-device station checks. Throws when
+     * DWD's list cannot be had, so the history collector does not take the period as done.
+     */
+    internal suspend fun temperatureStationsWithin(lat: Double, lon: Double, maxKm: Double = 60.0, most: Int = 16): List<DwdTemperatureStation> =
+        withContext(Dispatchers.IO) {
+            temperatureStations(System.currentTimeMillis() / 1000L)
+                .ifEmpty { throw java.io.IOException("DWD station list unavailable") }
+                .map { it to com.millibar.app.domain.CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) }
+                .filter { it.second <= maxKm }.sortedBy { it.second }.take(most).map { it.first }
+        }
+
+    /**
+     * Hourly temperature, rain and radiation of one DWD station from Bright Sky's hourly feed, for the station archive
+     * (domain/trust). Empty when Bright Sky has nothing; throws when it does not answer, so the gap is asked for again.
+     */
+    suspend fun fetchHourlyHistory(stationId: String, from: java.time.Instant, to: java.time.Instant): Map<TrustVariable, Map<Long, Double>> =
+        withContext(Dispatchers.IO) {
+            val url = "https://api.brightsky.dev/weather".toHttpUrl().newBuilder()
+                .addQueryParameter("dwd_station_id", stationId)
+                .addQueryParameter("date", from.toString())
+                .addQueryParameter("last_date", to.toString())
+                .addQueryParameter("tz", "UTC")
+                .build()
+            val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
+            val body = httpClient.newCall(req).execute().use { resp ->
+                when {
+                    resp.code == 404 -> return@withContext emptyMap()
+                    !resp.isSuccessful -> throw java.io.IOException("Bright Sky ${resp.code}")
+                    else -> resp.body?.string() ?: throw java.io.IOException("Bright Sky: empty reply")
+                }
+            }
+            parseHourlyHistory(body, stationId)
         }
 
     private fun executeGet(url: String): String? {

@@ -108,6 +108,8 @@ class WeatherRepository(
     private val onBackgroundSyncChanged: ((Boolean) -> Unit)? = null,
     /** Italian civil-protection stations, only for pooling the stations' current errors. */
     private val meteoHub: MeteoHubClient? = null,
+    /** The on-device station archive and checks (domain/trust). Null in tests: no station is held under suspicion. */
+    private val stationTrust: com.millibar.app.data.trust.StationTrustKeeper? = null,
 ) {
     private val cacheTtlSec = 25 * 60L // 25 minutes for NWP forecast grids
     private val liveTelemetryTtlSec = 15 * 60L // 15 minutes for live stations & street AQ
@@ -295,6 +297,9 @@ class WeatherRepository(
             runCatching { json.decodeFromString<CurrentObservation>(it) }.getOrNull()
         }?.takeIf {
             it.stationDistanceKm == null || it.stationDistanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+        }?.takeIf { obs ->
+            // Bright Sky's nearest station is never the main figure while the checks hold it under suspicion.
+            liveTelemetry?.stations.orEmpty().none { it.kind == LiveStationKind.DWD_SYNOP && it.name == obs.stationName && it.suspect }
         }
         // In Italy, Alps & rest of Europe, promote best elevation-matched official station strictly <= 40 km
         val effectiveCurrentObs = bsCurrentObs ?: promoteOfficialStationToCurrentObs(liveTelemetry, location.elevationM)
@@ -546,11 +551,18 @@ class WeatherRepository(
             addAll(metarDef.await())
             streetDef.await()?.let { add(it) }
         }
+        // The on-device checks (dev app TrustService): stations under suspicion adjust nothing and are never the main figure.
+        val poolInput = fetchedStations + dwdPoolDef.await() + meteoHubDef.await()
+        val trust = stationTrust?.let { k -> runCatching { k.update(location.id, location.lat, location.lon, poolInput, nowSec) }.getOrNull() }
+            ?: com.millibar.app.domain.trust.TrustBook.EMPTY
         val rawStations = fetchedStations.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
-        val stations = deduplicateColocatedStations(rawStations)
+        val stations = deduplicateColocatedStations(rawStations).map { st ->
+            if (stationTrust == null || !st.kind.isOfficialReference || st.temperatureC == null) st
+            else st.copy(trust = trust[st.id, com.millibar.app.domain.trust.TrustVariable.TEMPERATURE], trustChecked = true)
+        }
 
         // Current errors of the stations around, each against the models at its own spot (dev app Phase 0, 6c).
-        val poolCandidates = StationErrors.candidates(fetchedStations + dwdPoolDef.await() + meteoHubDef.await(), nowSec)
+        val poolCandidates = StationErrors.candidates(poolInput, nowSec, trust)
         val currentErrorSamples = if (poolCandidates.size < Anchoring.MINIMUM_STATIONS) emptyList() else runCatching {
             val temps = openMeteo.fetchTemperatureAtStations(poolCandidates.map { Triple(it.lat, it.lon, it.elevationM!!) }, StationErrors.models)
             poolCandidates.zip(temps).mapNotNull { (st, perModel) -> StationErrors.sample(st, perModel) }
@@ -564,7 +576,7 @@ class WeatherRepository(
         val rainbowOutcome = rainbowDef.await()
         val past24hOm = past24hOmDef.await()
         val past24hStation = past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await()
-        val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations, nowSec)?.rateCPer100m
+        val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations.filter { !it.suspect }, nowSec)?.rateCPer100m
 
         val (mergedPast24h, past24hSource, past24hObserved) = mergePast24hHistory(
             location = location,
@@ -766,6 +778,7 @@ class WeatherRepository(
             .filter {
                 it.kind.isOfficialReference &&
                     it.temperatureC != null &&
+                    !it.suspect &&
                     it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
             }
             .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, targetElevationM, (System.currentTimeMillis() / 1000L - it.observedAtEpochSec) / 60.0) }

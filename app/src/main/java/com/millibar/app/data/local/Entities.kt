@@ -130,3 +130,12 @@ data class ModelCalibrationEntity(
     val ewmaRmseSq: Double,
     val lastVerifiedEpochSec: Long,
 )
+
+/** One UTC day of one station's hourly values for the on-device station checks (domain/trust): 24 floats, NaN where unknown. */
+@Entity(tableName = "station_hours", primaryKeys = ["station", "variable", "day"])
+class StationHourEntity(
+    val station: String,
+    val variable: String,
+    val day: Long,
+    val hours: ByteArray,
+)

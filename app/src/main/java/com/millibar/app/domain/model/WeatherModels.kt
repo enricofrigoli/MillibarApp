@@ -778,7 +778,13 @@ data class LiveStationReading(
     val pm10: Double? = null,
     val sensorCount: Int = 1,
     val humidityHighForPm: Boolean = false,
-)
+    /** The on-device checks' rating of this station's temperature (domain/trust). Null with [trustChecked]: not rated yet. */
+    val trust: com.millibar.app.domain.trust.Rating? = null,
+    /** Whether the station is one the checks look at (official, with a temperature). */
+    val trustChecked: Boolean = false,
+) {
+    val suspect: Boolean get() = trust?.level == com.millibar.app.domain.trust.TrustLevel.SUSPECT
+}
 
 @Immutable
 @Serializable

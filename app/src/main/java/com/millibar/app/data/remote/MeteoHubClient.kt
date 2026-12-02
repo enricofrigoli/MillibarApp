@@ -1,5 +1,9 @@
 package com.millibar.app.data.remote
 
+import com.millibar.app.domain.trust.Hourly
+import com.millibar.app.domain.trust.StationHours
+import com.millibar.app.domain.trust.TrustStation
+import com.millibar.app.domain.trust.TrustVariable
 import com.millibar.app.domain.CalibrationEngine
 import com.millibar.app.domain.model.LiveStationKind
 import com.millibar.app.domain.model.LiveStationReading
@@ -52,8 +56,92 @@ class MeteoHubClient(
             parseLatest(body, json, lat, lon).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm }
         }
 
+    /**
+     * Hourly temperature, rain and radiation of every official station within [radiusKm], for the station archive
+     * (domain/trust). MeteoHub serves at most three days per request and about ten days back without a login.
+     * Throws when MeteoHub does not answer, so the gap is asked for again.
+     */
+    suspend fun fetchArchive(lat: Double, lon: Double, radiusKm: Double, from: Instant, to: Instant): Pair<List<TrustStation>, StationHours> =
+        withContext(Dispatchers.IO) {
+            val halfLat = radiusKm / 111.2
+            val halfLon = halfLat / kotlin.math.cos(Math.toRadians(lat))
+            val f = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC)
+            val url = "https://meteohub.agenziaitaliameteo.it/api/observations".toHttpUrl().newBuilder()
+                .addQueryParameter("q", "license:CCBY_COMPLIANT;reftime:>=${f.format(from)};reftime:<=${f.format(to)};product:B12101 or B13011 or B14198")
+                .addQueryParameter("latmin", "%.4f".format(Locale.US, lat - halfLat))
+                .addQueryParameter("latmax", "%.4f".format(Locale.US, lat + halfLat))
+                .addQueryParameter("lonmin", "%.4f".format(Locale.US, lon - halfLon))
+                .addQueryParameter("lonmax", "%.4f".format(Locale.US, lon + halfLon))
+                .build()
+            val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
+            val body = httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw java.io.IOException("MeteoHub ${resp.code}")
+                resp.body?.string() ?: throw java.io.IOException("MeteoHub: empty reply")
+            }
+            parseArchive(body, json, lat, lon, radiusKm)
+        }
+
     companion object {
         private const val RESOURCE = "/com/millibar/app/data/remote/meteohub-heights.csv"
+
+        /**
+         * Hourly values per official station (dev app MeteoHub.parse, FOR_ARCHIVE): 2 m temperature (Kelvin, at the label),
+         * rain totals (trange 1: over the stated seconds before the label) and mean radiation (trange 0). Values MeteoHub
+         * rejects (rel = 0) and MeteoNetwork volunteers are left out.
+         */
+        fun parseArchive(body: String, json: Json, lat: Double, lon: Double, radiusKm: Double): Pair<List<TrustStation>, StationHours> {
+            val data = json.parseToJsonElement(body).jsonObject["data"]?.jsonArray ?: return emptyList<TrustStation>() to emptyMap()
+            val stations = ArrayList<TrustStation>()
+            val hours = HashMap<String, Map<TrustVariable, Map<Long, Double>>>()
+            for (e in data) {
+                val st = e.jsonObject["stat"]?.jsonObject ?: continue
+                val net = st["net"]?.jsonPrimitive?.contentOrNull ?: continue
+                if (net == "mnw") continue
+                val sLat = st["lat"]?.jsonPrimitive?.doubleOrNull ?: continue
+                val sLon = st["lon"]?.jsonPrimitive?.doubleOrNull ?: continue
+                if (CalibrationEngine.haversineKm(lat, lon, sLat, sLon) > radiusKm) continue
+                val details = (st["details"] as? JsonArray).orEmpty().map { it.jsonObject }
+                val height = details.firstOrNull { it["var"]?.jsonPrimitive?.contentOrNull == "B07030" }?.get("val")?.jsonPrimitive?.doubleOrNull ?: heightOf(sLat, sLon)
+                val key = "mh_${net}_${sLat}_$sLon"
+                val t = ArrayList<Pair<Long, Double>>(); val rain = ArrayList<Triple<Long, Long, Double>>(); val rad = ArrayList<Triple<Long, Long, Double>>()
+                for (p in (e.jsonObject["prod"] as? JsonArray).orEmpty().map { it.jsonObject }) {
+                    val code = p["var"]?.jsonPrimitive?.contentOrNull
+                    val lev = p["lev"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val tr = p["trange"]?.jsonPrimitive?.contentOrNull?.split(",")?.mapNotNull { it.trim().toLongOrNull() } ?: continue
+                    if (tr.size < 3) continue
+                    val values = (p["val"] as? JsonArray).orEmpty().map { it.jsonObject }.mapNotNull { v ->
+                        if (v["rel"]?.jsonPrimitive?.intOrNull == 0) return@mapNotNull null
+                        val x = v["val"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                        val at = runCatching { LocalDateTime.parse(v["ref"]!!.jsonPrimitive.content).toEpochSecond(ZoneOffset.UTC) }.getOrNull() ?: return@mapNotNull null
+                        at to x
+                    }
+                    when {
+                        code == "B12101" && lev.startsWith("103,2000,") && tr[0] == 254L -> values.forEach { t += it.first to it.second - 273.15 }
+                        code == "B13011" && lev.startsWith("1,") && tr[0] == 1L && tr[2] in 60L..3600L -> values.forEach { rain += Triple(it.first, tr[2], it.second) }
+                        code == "B14198" && lev.startsWith("1,") && tr[0] == 0L && tr[2] in 60L..3600L -> values.forEach { rad += Triple(it.first, tr[2], it.second) }
+                    }
+                }
+                val byVar = HashMap<TrustVariable, Map<Long, Double>>()
+                Hourly.points(t).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.TEMPERATURE] = it }
+                hourlyFromSpans(rain, sum = true).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
+                hourlyFromSpans(rad, sum = false).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
+                if (byVar.isEmpty()) continue
+                stations += TrustStation(key, sLat, sLon, height)
+                hours[key] = byVar
+            }
+            return stations to hours
+        }
+
+        /** Pieces (end, seconds, value) to hours that end at the label: an hourly piece as it is, shorter ones only when they fill the hour. */
+        internal fun hourlyFromSpans(pieces: List<Triple<Long, Long, Double>>, sum: Boolean): Map<Long, Double> =
+            pieces.filter { it.first % 60L == 0L }.distinctBy { it.first to it.second }
+                .groupBy { Math.floorDiv(it.first + 3599L, 3600L) * 3600L }
+                .mapNotNull { (h, g) ->
+                    g.firstOrNull { it.second == 3600L && it.first == h }?.let { return@mapNotNull h to it.third }
+                    val short = g.filter { it.second < 3600L && it.first - it.second >= h - 3600L }
+                    if (short.sumOf { it.second } != 3600L) return@mapNotNull null
+                    h to if (sum) short.sumOf { it.third } else short.sumOf { it.third * it.second } / 3600.0
+                }.toMap()
 
         /** MeteoHub gives no heights: the dev app's list from the Copernicus 30 m terrain model (4,310 stations). */
         private val heights: Map<Pair<Double, Double>, Double> by lazy {

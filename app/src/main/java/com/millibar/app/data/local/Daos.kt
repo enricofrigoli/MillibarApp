@@ -198,3 +198,18 @@ interface CalibrationDao {
     @Query("DELETE FROM model_calibration_stats")
     suspend fun deleteAll()
 }
+
+@Dao
+interface StationHourDao {
+    @Query("SELECT * FROM station_hours WHERE station = :station AND variable = :variable AND day BETWEEN :from AND :to")
+    fun read(station: String, variable: String, from: Long, to: Long): List<StationHourEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun upsert(rows: List<StationHourEntity>)
+
+    @Query("DELETE FROM station_hours WHERE day < :day")
+    fun deleteBefore(day: Long)
+
+    @Query("DELETE FROM station_hours")
+    fun deleteAll()
+}
