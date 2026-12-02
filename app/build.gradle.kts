@@ -81,6 +81,7 @@ android {
             val replay = project.findProperty("replay")?.toString().orEmpty()
             it.systemProperty("replay", replay)
             it.systemProperty("replayGroups", project.findProperty("replayGroups")?.toString().orEmpty())
+            it.systemProperty("replayWind", project.findProperty("replayWind")?.toString().orEmpty())
             // Tests against the real services (a few requests): ./gradlew testDebugUnitTest -Plive
             it.systemProperty("live", project.hasProperty("live").toString())
             if (replay.isNotBlank()) it.maxHeapSize = "6g"

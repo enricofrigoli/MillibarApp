@@ -41,7 +41,6 @@ import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.model.ApiKeyTestResult
 import com.millibar.app.domain.model.ArpaStationInfo
 import com.millibar.app.domain.model.CurrentObservation
-import com.millibar.app.domain.model.EnsembleSpreadPoint
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.GroundTruthSourceType
 import com.millibar.app.domain.model.LiveStationKind
@@ -286,7 +285,6 @@ class WeatherRepository(
         val liveTelemetry = liveTelemetryDeferred.await()
 
         val rawModels = decodeOrDefault(bundleSource.rawModelsJson, emptyList<RawModelForecast>())
-        val ensemble = decodeOrDefault(bundleSource.ensembleJson, emptyMap<Long, EnsembleSpreadPoint>())
         val bsCurrentObs = bundleSource.currentObsJson?.let {
             runCatching { json.decodeFromString<CurrentObservation>(it) }.getOrNull()
         }?.takeIf {
@@ -313,7 +311,6 @@ class WeatherRepository(
         }
 
         val calRecords = loadCalibrationMap(locationId)
-        val diurnalCalRecords = loadDiurnalTempCalibrationMap(locationId)
         val liveLapseEstimate = CalibrationEngine.estimateLiveLapseRate(
             stations = liveTelemetry?.stations.orEmpty(),
             nowEpochSec = nowSec,
@@ -323,13 +320,11 @@ class WeatherRepository(
             location = location,
             nowEpochSec = nowSec,
             rawModels = rawModels,
-            ensembleSpread = ensemble,
             currentObservation = effectiveCurrentObs,
             alerts = alerts,
             radarNowcast = radar,
             airQuality = aq,
             calibrationRecords = calRecords,
-            diurnalTempCalibration = diurnalCalRecords,
             terrainHorizon = regionalContext?.terrainHorizon,
             liveLapseRateCPer100m = liveLapseEstimate?.rateCPer100m,
             applyCalibration = applyCalibration,
@@ -809,11 +804,8 @@ class WeatherRepository(
                 null
             }
         }
-        val ensembleDef = async {
-            runCatching {
-                openMeteo.fetchEnsembleSpread(location.lat, location.lon, forecastDays = 10, elevationM = location.elevationM)
-            }.getOrDefault(emptyMap())
-        }
+        // The ensemble API is no longer used: the 80% range is calibrated from the models' own spread, and the day's rain
+        // chance from the share of models (dev app Phase 0, 6d and 6f). Dropping it saves a heavy request per refresh.
         val aqDef = async {
             runCatching { openMeteo.fetchAirQuality(location.lat, location.lon) }.getOrNull()
         }
@@ -870,7 +862,7 @@ class WeatherRepository(
             locationId = location.id,
             fetchedAtEpochSec = nowSec,
             rawModelsJson = json.encodeToString(models),
-            ensembleJson = json.encodeToString(ensembleDef.await()),
+            ensembleJson = "{}",
             currentObsJson = bsObsDef.await()?.let { json.encodeToString(it) },
             alertsJson = json.encodeToString(alerts),
             radarJson = "[]",

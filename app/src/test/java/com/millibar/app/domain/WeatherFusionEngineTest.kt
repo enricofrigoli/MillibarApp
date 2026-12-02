@@ -61,7 +61,7 @@ class WeatherFusionEngineTest {
     }
 
     @Test
-    fun precipitationDoesNotSmearConvectivePeakAndUsesSlidingWindowPop() {
+    fun precipitationDoesNotSmearConvectivePeak() {
         // Two models predict a sharp 10 mm storm 1 hour apart (timing jitter)
         val m1 = RawModelForecast(
             modelId = ModelId.ICON_2I,
@@ -82,8 +82,8 @@ class WeatherFusionEngineTest {
 
         val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(m1, m2))
         val h0 = fused.hourly[0]
-        // Sliding +-1h window sees both models predicting rain near h0 -> PoP = 100%
-        assertEquals(100, h0.precipProbPct)
+        // Hourly chance = share of the models wet in that hour (1 of 2)
+        assertEquals(50, h0.precipProbPct)
         // Conditional median of wet models is 10.0 mm (NOT smeared to 5.0 mm!)
         assertEquals(10.0, h0.precipConditionalMm, 0.01)
     }
@@ -100,11 +100,17 @@ class WeatherFusionEngineTest {
             fetchedAtEpochSec = baseHour,
             points = listOf(RawHourlyPoint(baseHour, temperature2m = 6.0, dewPoint2m = 4.0, cloudCoverPct = 5.0, windSpeed10mKmh = 4.0)),
         )
-        val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(highRes, coarse))
+        val third = RawModelForecast(
+            modelId = ModelId.ICON_2I,
+            fetchedAtEpochSec = baseHour,
+            points = listOf(RawHourlyPoint(baseHour, temperature2m = 4.5, dewPoint2m = 3.8, cloudCoverPct = 95.0, windSpeed10mKmh = 3.0)),
+        )
+        val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(highRes, coarse, third))
         val h0 = fused.hourly[0]
+        // The split is flagged for the Models tab and the day note
         assertTrue(h0.cloudBimodalFogRisk)
-        // Should pick 1 km model's overcast value (98%) instead of averaging to ~51%
-        assertEquals(98.0, h0.cloudCoverPct, 0.1)
+        // The median follows the majority (95%) instead of averaging to a "partly cloudy" 66% (median: dev app 6f, replay)
+        assertEquals(95.0, h0.cloudCoverPct, 0.1)
     }
 
     @Test
@@ -127,7 +133,9 @@ class WeatherFusionEngineTest {
     }
 
     @Test
-    fun stationObservationAnchorsHourZeroAndCalibrationShiftsConsensus() {
+    fun aSingleStationAndItsBiasRecordNoLongerShiftTheBlend() {
+        // Correcting from one nearby station made temperature worse in every test area (dev app Phase 0, 5 and 6d); the replayed
+        // v0.1.1 self-calibration was worse at 17 of 23 stations (Dec 2026). Only pooled stations correct the blend now.
         val m1 = RawModelForecast(
             modelId = ModelId.ICON_2I,
             fetchedAtEpochSec = baseHour,
@@ -154,15 +162,11 @@ class WeatherFusionEngineTest {
                 ewmaRmseSq = 4.0,
             ),
         )
-
-        val uncalibrated = WeatherFusionEngine.fuse(milan, baseHour, listOf(m1), currentObservation = obs, calibrationRecords = warmBias, applyCalibration = false)
-        val calibrated = WeatherFusionEngine.fuse(milan, baseHour, listOf(m1), currentObservation = obs, calibrationRecords = warmBias, applyCalibration = true)
-
-        // Hour 0 is anchored toward the 18 C station observation
-        assertEquals(18.0, uncalibrated.hourly[0].tempC, 0.2)
-        // Hour +5 has no obs anchor decay; calibration subtracts 0.7 * 2.0 = 1.4 C
-        assertEquals(22.0, uncalibrated.hourly[1].tempC, 0.05)
-        assertEquals(20.6, calibrated.hourly[1].tempC, 0.05)
+        val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(m1), currentObservation = obs, calibrationRecords = warmBias, applyCalibration = true)
+        assertEquals(20.0, fused.hourly[0].tempC, 0.05)
+        assertEquals(22.0, fused.hourly[1].tempC, 0.05)
+        // The record is still shown in the Models tab
+        assertEquals(2.0, fused.calibrationSummaries.first { it.modelId == ModelId.ICON_2I && it.variable == WeatherVariable.TEMPERATURE }.ewmaBias, 1e-9)
 
         // Station > 40 km away (48 km) must be ignored and stripped from bundle.currentObservation
         val farObs = obs.copy(stationDistanceKm = 48.0, temperatureC = 5.0)
@@ -170,6 +174,44 @@ class WeatherFusionEngineTest {
         assertEquals(null, withFarObs.currentObservation)
         assertEquals(20.0, withFarObs.hourly[0].tempC, 0.05)
     }
+
+    @Test
+    fun temperatureUsesShippedWeightsAndACalibratedRange() {
+        fun t(id: ModelId, x: Double) = RawModelForecast(id, baseHour, points = (0..30).map { RawHourlyPoint(baseHour + it * 3600L, temperature2m = x) })
+        val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(t(ModelId.ICON_D2, 4.0), t(ModelId.GFS, 6.0), t(ModelId.ECMWF_IFS, 5.0), t(ModelId.GEM, 7.0)))
+        val h = fused.hourly[24]
+        // ICON-D2 has by far the smallest errors one day ahead, so the blend lies near it, not at the plain mean (5.5).
+        assertTrue("${h.tempC}", h.tempC < 5.0)
+        // An honest 80% range: wider than the models' own 10–90% spread.
+        assertTrue(h.tempP10C < h.tempC && h.tempC < h.tempP90C)
+        assertTrue(h.tempP90C - h.tempP10C > 7.0 * 0.8 - 4.0 * 1.2)
+    }
+
+    @Test
+    fun noJumpWhereAModelEnds() {
+        fun t(id: ModelId, x: Double, hours: Int) = RawModelForecast(id, baseHour, points = (0 until hours).map { RawHourlyPoint(baseHour + it * 3600L, temperature2m = x) })
+        val fused = WeatherFusionEngine.fuse(milan, baseHour, listOf(t(ModelId.ICON_D2, 0.0, 48), t(ModelId.GFS, 6.0, 120), t(ModelId.ECMWF_IFS, 6.0, 120), t(ModelId.GEM, 6.0, 120)))
+        val x = fused.hourly.map { it.tempC }
+        x.zipWithNext().forEach { (a, b) -> assertTrue("$a -> $b", abs(b - a) < 1.0) }
+    }
+
+    @Test
+    fun dailyRainChanceIsCalibratedAndTotalsUseFullDays() {
+        // Four models wet all day, two dry: the chance is calibrated, the total is the middle of the models' own totals.
+        val zone = java.time.ZoneId.of("Europe/Rome")
+        val start = java.time.LocalDate.of(2026, 6, 10).atStartOfDay(zone).toEpochSecond()
+        fun m(id: ModelId, mmPerHour: Double) = RawModelForecast(id, start, timezoneId = "Europe/Rome", points = (0 until 72).map { RawHourlyPoint(start + it * 3600L, temperature2m = 18.0, precipitationMm = mmPerHour) })
+        val fused = WeatherFusionEngine.fuse(
+            milan, start - 86_400L,
+            listOf(m(ModelId.ICON_2I, 0.5), m(ModelId.ICON_D2, 0.4), m(ModelId.AROME, 0.3), m(ModelId.ECMWF_IFS, 0.2), m(ModelId.GFS, 0.0), m(ModelId.GEM, 0.0)),
+        )
+        val d = fused.daily.first { it.dateIso == "2026-06-11" }
+        assertTrue("${d.precipProbMaxPct}", d.precipProbMaxPct in 55..95)
+        assertEquals(0, d.precipProbMaxPct % 5)
+        assertEquals(median(listOf(12.0, 9.6, 7.2, 4.8, 0.0, 0.0)), d.precipExpectedSumMm, 0.01)
+    }
+
+    private fun median(v: List<Double>) = v.sorted().let { (it[it.size / 2 - 1] + it[it.size / 2]) / 2 }
 
     @Test
     fun hyperShortNowcastFuses15MinModelsAndCrossFadesDwdRadar() {

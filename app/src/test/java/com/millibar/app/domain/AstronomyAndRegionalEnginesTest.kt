@@ -396,19 +396,14 @@ class AstronomyAndRegionalEnginesTest {
         assertTrue(ModelId.ICON_CH2 in deSouthModels)
         assertTrue(ModelId.ICON_CH2 in zurichModels)
 
-        // At 72h (medium range), ICON-CH2 (2.1 km) carries higher weight than coarser ICON-EU (7 km)
-        val ch2Weight72h = RegionResolver.priorWeight(
-            RegionTag.IT_NORTH,
-            ModelId.ICON_CH2,
+        // At 3 days ICON-CH2 (2.1 km) carries more weight than ICON-EU in the shipped statistics (60 stations, one year).
+        val w72 = com.millibar.app.domain.engine.Statistics.shipped.weights(
             com.millibar.app.domain.model.WeatherVariable.TEMPERATURE,
-            leadHours = 72,
-        )
-        val iconEuWeight72h = RegionResolver.priorWeight(
-            RegionTag.IT_NORTH,
-            ModelId.ICON_EU,
-            com.millibar.app.domain.model.WeatherVariable.TEMPERATURE,
-            leadHours = 72,
-        )
+            listOf("icon-ch2", "icon", "ifs", "aifs", "arpege", "ukmo", "gfs", "gem"),
+            3.0,
+        )!!
+        val ch2Weight72h = w72.getValue("icon-ch2")
+        val iconEuWeight72h = w72.getValue("icon")
         assertTrue("ICON-CH2 ($ch2Weight72h) should outweight ICON-EU ($iconEuWeight72h) at 72h", ch2Weight72h > iconEuWeight72h)
     }
 

@@ -36,6 +36,7 @@ class ReplayTest {
         val path = System.getProperty("replay").orEmpty()
         assumeTrue("set -Preplay=<archive folder> to run the replay", path.isNotBlank())
         val dir = File(path)
+        System.getProperty("replayWind").orEmpty().takeIf { it.isNotBlank() }?.let { WeatherFusionEngine.windRule = WeatherFusionEngine.WindRule.valueOf(it) }
         val only = System.getProperty("replayGroups").orEmpty().split(",").filter { it.isNotBlank() }.toSet()
         val all = loadStations(dir)
         val stations = all.filter { only.isEmpty() || it.grp in only }

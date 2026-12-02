@@ -1,10 +1,13 @@
 package com.millibar.app.domain
 
+import com.millibar.app.domain.engine.Merge
+import com.millibar.app.domain.engine.ModelKnowledge
+import com.millibar.app.domain.engine.SpreadModel
+import com.millibar.app.domain.engine.Statistics
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.model.CurrentObservation
 import com.millibar.app.domain.model.DailyConsensusPoint
-import com.millibar.app.domain.model.EnsembleSpreadPoint
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.HourlyConsensusPoint
 import com.millibar.app.domain.model.HyperShortNowcastPoint
@@ -23,6 +26,7 @@ import com.millibar.app.domain.model.WeatherAlert
 import com.millibar.app.domain.model.WeatherCondition
 import com.millibar.app.domain.model.WeatherVariable
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlin.math.abs
@@ -39,110 +43,111 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Pure Kotlin variable-specific weather fusion engine.
- * Implements the Germany & Italy meteorological fusion playbook:
- * - Temperature: diurnal (day/night) bias-corrected weighted mean + extreme/inversion guard + SYNOP 0-3h anchor
- * - Precipitation: sliding +-1h window PoP + conditional wet median + peak p90/max (no drizzle smearing)
- * - Wind speed: scalar weighted mean; Direction: circular (u,v) mean + consistency R; Gusts: median + peak max
- * - Humidity: merge Dew Point (Td), then recompute RH and Apparent Temp
- * - Clouds: bimodal stratus/fog detector (Po Valley / German inversions)
- * - Snow: 1-2 km freezing level + merged wet-bulb temperature
- * - Icons: deterministically synthesized from merged physical state
+ * Pure Kotlin variable-specific weather fusion engine. Since the accuracy port (Dec 2026) it follows the dev weather app's
+ * measured method; every rule below was scored on stations its figures were not fitted on (replay: ReplayTest).
+ * - One member per distinct forecast (near twins share one vote); DWD MOSMIX is a baseline outside the blend.
+ * - Temperature & dew point: weighted mean with shipped minimum-variance weights (60 stations, one year), faded out over
+ *   each model's last 12 h; calibrated 80% range from the models' spread. Local corrections only from pooled stations.
+ * - Wind speed: mean with the temperature weights; direction: circular (u,v) mean + consistency R; gusts: median + upper
+ *   percentile.
+ * - Clouds, radiation, freezing level: median. Humidity: from merged dew point. Icons from the merged state.
+ * - Rain: share of models wet in the hour + conditional wet median (no drizzle smearing); the day's chance of >= 1 mm is
+ *   calibrated (logistic on share and amount); daily amounts, snow and gusts are the middle of the models' own daily values.
  */
 object WeatherFusionEngine {
+
+    /**
+     * How wind speed is blended. Replay of a year at 110 stations (Dec 2026): weighting the models with the shipped
+     * temperature weights beat the plain mean one day ahead (average −1.3% against +0.8% versus v0.1.1, worst group +4.5%
+     * against +11.7%) and tied it at 3 and 5 days. Internal so the replay can compare the candidates.
+     */
+    internal enum class WindRule { PLAIN_MEAN, TEMPERATURE_WEIGHTS }
+
+    @Volatile
+    internal var windRule: WindRule = WindRule.TEMPERATURE_WEIGHTS
+
+    /** A model that ends soon loses its weight over these hours, so that the curve has no jump where it ends (dev app). */
+    private const val TAPER_HOURS = 12.0
+
+    /** A wet hour for the share of models, as in the dev app. */
+    private const val WET_HOUR_MM = 0.1
+
+    /**
+     * One distinct forecast in the blend. Near twins are one member: ICON-CH1 while it runs, then ICON-CH2, weighted with
+     * CH2's figures. DWD MOSMIX is DWD's statistical correction of ICON and IFS, not a separate forecast, and has no archive
+     * to weigh it by: it stays a scored baseline outside the blend. Google Weather stays a benchmark.
+     */
+    private class Member(val ids: List<ModelId>, val byHour: Map<Long, RawHourlyPoint>) {
+        val primary: ModelId = ids.first()
+        val statsId: String? = primary.statsId
+        val lastTempHour: Long = byHour.values.filter { it.temperature2m != null }.maxOfOrNull { it.epochHour } ?: Long.MIN_VALUE
+
+        /** AIFS delivers rain in 6-hour steps spread evenly over the hours: never used hour by hour (dev app Phase 0, 3a). */
+        val hourlyRain: Boolean = primary != ModelId.ECMWF_AIFS
+        val nativeGusts: Boolean = ids.all { it.supportsNativeGusts }
+        val regionalHighRes: Boolean = primary.isRegionalHighRes
+    }
+
+    private fun members(models: List<RawModelForecast>): List<Member> {
+        val byId = models.associateBy { it.modelId }
+        val twins = listOf(ModelId.ICON_CH1, ModelId.ICON_CH2).filter { it in byId }
+        val groups = (if (twins.isEmpty()) emptyList() else listOf(twins)) + models.map { it.modelId }.filter { it !in twins }.map { listOf(it) }
+        return groups.map { ids -> Member(ids, Merge.points(ids.map { byId.getValue(it).points }).associateBy { it.epochHour }) }
+    }
+
+    /** Shipped (and, with station learning, local) weights; equal where fewer than two members have figures. */
+    private fun weightsFor(k: ModelKnowledge, v: WeatherVariable, ms: List<Member>, leadDays: Double, taper: (Member) -> Double): Map<Member, Double> {
+        val known = k.weights(v, ms.mapNotNull { it.statsId }.distinct(), leadDays)
+        var w = ms.associateWith { m -> taper(m) * (if (known != null) m.statsId?.let { known[it] } ?: 0.0 else 1.0) }
+        if (w.values.sum() < 1e-9) w = ms.associateWith { 1.0 }
+        val sum = w.values.sum()
+        return w.mapValues { it.value / sum }
+    }
+
+    private fun correction(k: ModelKnowledge, v: WeatherVariable, m: Member, leadDays: Double, hour: Long): Double =
+        m.statsId?.let { k.correction(v, it, leadDays, hour) } ?: 0.0
 
     fun fuse(
         location: SavedLocation,
         nowEpochSec: Long,
         rawModels: List<RawModelForecast>,
-        ensembleSpread: Map<Long, EnsembleSpreadPoint> = emptyMap(),
         currentObservation: CurrentObservation? = null,
         alerts: List<WeatherAlert> = emptyList(),
         radarNowcast: List<RadarNowcastPoint> = emptyList(),
         airQuality: AirQualitySnapshot? = null,
         calibrationRecords: Map<Pair<ModelId, WeatherVariable>, CalibrationEngine.CalibrationRecord> = emptyMap(),
-        diurnalTempCalibration: Map<Pair<ModelId, Boolean>, CalibrationEngine.CalibrationRecord> = emptyMap(),
         terrainHorizon: TerrainHorizonProfile? = null,
         liveLapseRateCPer100m: Double? = null,
         applyCalibration: Boolean = true,
         activeGroundTruthLabel: String = "Open-Meteo Analysis",
+        knowledge: ModelKnowledge = Statistics.shipped,
     ): FusedForecastBundle {
-        val region = location.regionTag
         val effectiveLapseRate = liveLapseRateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
-        val fusionModels = rawModels.filter { !it.modelId.isBenchmarkOnly }
-        val modelElevationMap: Map<ModelId, Double?> = fusionModels.associate { it.modelId to it.stationElevationM }
+        // Local station learning is what "apply calibration" switches; the shipped figures always apply.
+        val k: ModelKnowledge = if (applyCalibration) knowledge else Statistics.shipped
+        val displayModels = rawModels.filter { !it.modelId.isBenchmarkOnly }
+        val fusionModels = displayModels.filter { it.modelId != ModelId.DWD_MOSMIX }
+        val modelElevationMap: Map<ModelId, Double?> = displayModels.associate { it.modelId to it.stationElevationM }
 
         val resolvedZoneIdStr = rawModels.firstNotNullOfOrNull { it.timezoneId?.takeIf { tz -> tz.isNotBlank() } }
             ?: RegionResolver.defaultTimezoneForCountry(location.countryCode)
         val cityZone: ZoneId = runCatching { ZoneId.of(resolvedZoneIdStr) }.getOrDefault(ZoneOffset.UTC)
 
-        // Index each fusion model's points by epochHour for O(1) lookup (benchmark-only models excluded!)
-        val indexedByModel: Map<ModelId, Map<Long, RawHourlyPoint>> = fusionModels.associate { m ->
-            m.modelId to m.points.associateBy { it.epochHour }
-        }
+        val members = members(fusionModels)
+        val displayIndex: Map<ModelId, Map<Long, RawHourlyPoint>> = displayModels.associate { m -> m.modelId to m.points.associateBy { it.epochHour } }
 
         // Fuse past 24h (for full local-day Today High/Low & rain sum) + future forecast hours;
         // bundle.hourly itself starts cleanly at currentHour (no off-by-one past hour!)
         val currentHour = (nowEpochSec / 3600L) * 3600L
-        val allHours = fusionModels.flatMap { it.points }
-            .map { it.epochHour }
+        val allHours = members.flatMap { it.byHour.keys }
             .filter { it >= currentHour - 24 * 3600L }
             .distinct()
             .sorted()
-
-        // Precompute calibration weight multipliers per variable
-        val multipliersByVar: Map<WeatherVariable, Map<ModelId, Double>> =
-            if (!applyCalibration) {
-                emptyMap()
-            } else {
-                WeatherVariable.entries.associateWith { variable ->
-                    val subset = calibrationRecords
-                        .filterKeys { it.second == variable }
-                        .mapKeys { it.key.first }
-                    val floorMae = when (variable) {
-                        WeatherVariable.TEMPERATURE, WeatherVariable.DEW_POINT -> 0.6
-                        WeatherVariable.PRECIPITATION -> 0.5
-                        WeatherVariable.WIND_SPEED, WeatherVariable.WIND_GUSTS -> 2.0
-                        else -> 1.0
-                    }
-                    CalibrationEngine.computeWeightMultipliers(subset, floorMae)
-                }
-            }
+        val lastAll = members.maxOfOrNull { it.lastTempHour } ?: currentHour
 
         // Reject any station > 40 km away so distant lowland stations never warp local forecasts
         val validCurrentObs = currentObservation?.takeIf {
             it.stationDistanceKm == null || it.stationDistanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
-        }
-
-        // Compute station observation anchor delta (only if obs is < 90 min old and <= 40 km)
-        val obsAnchorDeltaC: Double? = validCurrentObs?.takeIf {
-            abs(nowEpochSec - it.observedAtEpochSec) <= 5400L
-        }?.let { obs ->
-            val adjustedObsTemp = if (obs.stationElevationM != null) {
-                CalibrationEngine.adjustTempWithLapseRate(
-                    tempC = obs.temperatureC,
-                    sourceElevationM = obs.stationElevationM,
-                    targetElevationM = location.elevationM,
-                    lapseRateCPer100m = effectiveLapseRate,
-                )
-            } else {
-                obs.temperatureC
-            }
-            val rawHour0Temps = fusionModels.mapNotNull { model ->
-                val map = indexedByModel[model.modelId] ?: return@mapNotNull null
-                val rawPt = map[currentHour]?.temperature2m ?: map.entries
-                    .minByOrNull { abs(it.key - currentHour) }
-                    ?.takeIf { abs(it.key - currentHour) <= 3600L }
-                    ?.value?.temperature2m
-                rawPt?.let {
-                    adjustModelElevationIfNeeded(model.modelId, it, modelElevationMap, location.elevationM, effectiveLapseRate)
-                }
-            }
-            if (rawHour0Temps.isNotEmpty()) {
-                (adjustedObsTemp - rawHour0Temps.average()).coerceIn(-4.0, 4.0)
-            } else {
-                null
-            }
         }
 
         // Compute radar 1h / 2h total for Germany nowcast override (if available)
@@ -154,139 +159,59 @@ object WeatherFusionEngine {
             .sumOf { it.precipMm5Min }
         val hasRadarNowcast = radarNowcast.isNotEmpty()
 
+        val rawSpreadByHour = HashMap<Long, Double>()
+
         val allFusedHourly = allHours.mapNotNull { hour ->
             val signedLeadHours = ((hour - currentHour) / 3600L).toInt()
             val leadHours = signedLeadHours.coerceAtLeast(0)
-            val pointsAtHour = fusionModels.mapNotNull { m ->
-                indexedByModel[m.modelId]?.get(hour)?.let { m.modelId to it }
-            }.toMap()
-            if (pointsAtHour.isEmpty()) return@mapNotNull null
+            val leadDays = (hour - nowEpochSec) / 86_400.0
+            val here = members.mapNotNull { m -> m.byHour[hour]?.let { m to it } }
+            if (here.isEmpty()) return@mapNotNull null
+            val isDay = AstronomyEngine.solarPositionAt(location.lat, location.lon, hour).first > 0.0
+            fun taper(m: Member): Double =
+                if (m.lastTempHour >= lastAll) 1.0 else ((m.lastTempHour - hour + 3600L) / (TAPER_HOURS * 3600.0)).coerceIn(0.0, 1.0)
 
-            val isDay = pointsAtHour.values.count { it.isDay } * 2 >= pointsAtHour.size
-            val ens = ensembleSpread[hour]
-
-            // --- 1. TEMPERATURE (2m) ---
-            val rawTemps = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.temperature2m?.let { t ->
-                    val adj = adjustModelElevationIfNeeded(id, t, modelElevationMap, location.elevationM, effectiveLapseRate)
-                    val corrected = if (applyCalibration) {
-                        val tempCalRec = CalibrationEngine.selectDiurnalTempRecord(
-                            overall = calibrationRecords[id to WeatherVariable.TEMPERATURE],
-                            dayRecord = diurnalTempCalibration[id to true],
-                            nightRecord = diurnalTempCalibration[id to false],
-                            isDay = isDay,
-                        )
-                        CalibrationEngine.applyBiasCorrection(
-                            adj,
-                            WeatherVariable.TEMPERATURE,
-                            tempCalRec,
-                        )
-                    } else {
-                        adj
-                    }
-                    id to corrected
-                }
-            }.toMap()
-
-            if (rawTemps.isEmpty()) return@mapNotNull null
-
-            val preliminaryMedianTemp = median(rawTemps.values.toList())
-            val isExtremeTemp = preliminaryMedianTemp <= -5.0 || preliminaryMedianTemp >= 33.0
-            val tempWeights = resolveWeights(
-                models = rawTemps.keys,
-                region = region,
-                variable = WeatherVariable.TEMPERATURE,
-                leadHours = leadHours,
-                multipliers = multipliersByVar[WeatherVariable.TEMPERATURE].orEmpty(),
-                isExtreme = isExtremeTemp,
-            )
-            var mergedTemp = weightedMean(rawTemps, tempWeights)
-
-            // Apply smooth 0..3h SYNOP station observation anchor only to current/near-future hours
-            if (obsAnchorDeltaC != null && signedLeadHours in 0..3) {
-                val decay = exp(-signedLeadHours / 1.5)
-                mergedTemp += obsAnchorDeltaC * decay
-            }
-
-            val modelTempP10 = quantile(rawTemps.values.toList(), 0.10)
-            val modelTempP90 = quantile(rawTemps.values.toList(), 0.90)
-            val tempP10 = min(modelTempP10, ens?.tempP10 ?: modelTempP10)
-            val tempP90 = max(modelTempP90, ens?.tempP90 ?: modelTempP90)
+            // --- 1. TEMPERATURE: shipped minimum-variance weights, faded out over each model's last 12 h ---
+            val temps = here.mapNotNull { (m, p) -> p.temperature2m?.let { m to it } }
+            if (temps.isEmpty()) return@mapNotNull null
+            val tw = weightsFor(k, WeatherVariable.TEMPERATURE, temps.map { it.first }, leadDays, ::taper)
+            val mergedTemp = temps.sumOf { (m, x) -> tw.getValue(m) * (x - correction(k, WeatherVariable.TEMPERATURE, m, leadDays, hour)) }
+            val tv = temps.map { it.second }
+            val rawP10 = quantile(tv, 0.10)
+            val rawP90 = quantile(tv, 0.90)
+            rawSpreadByHour[hour] = rawP90 - rawP10
+            // Calibrated 80% range: variance = a + b × (models' variance), fitted on errors of comparable stations (dev app 6d).
+            val sd = SpreadModel.spread(tv.toDoubleArray())
+            val sm = if (sd != null && leadDays >= -0.5) k.spread(WeatherVariable.TEMPERATURE, location.lat, location.lon, leadDays) else null
+            val half = if (sd != null && sm != null) sm.eightOfTen(sd) else null
+            val tempP10 = if (half != null) mergedTemp - half else min(mergedTemp, rawP10)
+            val tempP90 = if (half != null) mergedTemp + half else max(mergedTemp, rawP90)
 
             // --- 2. DEW POINT -> THERMODYNAMICALLY CONSISTENT RH ---
-            val rawDewPoints = pointsAtHour.mapNotNull { (id, pt) ->
-                val td = pt.dewPoint2m ?: if (pt.temperature2m != null && pt.relativeHumidity2m != null) {
-                    dewPointFromTempRh(pt.temperature2m, pt.relativeHumidity2m)
-                } else {
-                    null
-                }
-                td?.let {
-                    val corrected = if (applyCalibration) {
-                        CalibrationEngine.applyBiasCorrection(
-                            it,
-                            WeatherVariable.DEW_POINT,
-                            calibrationRecords[id to WeatherVariable.DEW_POINT],
-                        )
-                    } else {
-                        it
-                    }
-                    id to corrected
-                }
-            }.toMap()
-
-            val mergedDewPoint = if (rawDewPoints.isNotEmpty()) {
-                val tdWeights = resolveWeights(
-                    rawDewPoints.keys, region, WeatherVariable.DEW_POINT, leadHours,
-                    multipliersByVar[WeatherVariable.DEW_POINT].orEmpty(), false,
-                )
-                min(weightedMean(rawDewPoints, tdWeights), mergedTemp)
+            val dews = here.mapNotNull { (m, p) ->
+                val td = p.dewPoint2m ?: if (p.temperature2m != null && p.relativeHumidity2m != null) dewPointFromTempRh(p.temperature2m, p.relativeHumidity2m) else null
+                td?.let { m to it }
+            }
+            val mergedDewPoint = if (dews.isNotEmpty()) {
+                val dw = weightsFor(k, WeatherVariable.DEW_POINT, dews.map { it.first }, leadDays, ::taper)
+                min(dews.sumOf { (m, x) -> dw.getValue(m) * (x - correction(k, WeatherVariable.DEW_POINT, m, leadDays, hour)) }, mergedTemp)
             } else {
                 mergedTemp - 3.0
             }
             val mergedRh = relativeHumidityFromTempDewPoint(mergedTemp, mergedDewPoint)
 
-            // --- 3. PRECIPITATION (NO DRIZZLE SMEARING!) ---
-            val precipAtHour = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.precipitationMm?.let { id to max(0.0, it) }
-            }.toMap()
-
-            // Sliding +-1h window per model to tolerate timing jitter on convective cells
-            val windowWetWeights = mutableListOf<Pair<Boolean, Double>>()
-            val precipWeights = resolveWeights(
-                precipAtHour.keys, region, WeatherVariable.PRECIPITATION, leadHours,
-                multipliersByVar[WeatherVariable.PRECIPITATION].orEmpty(), false,
-            )
-            precipAtHour.keys.forEach { id ->
-                val map = indexedByModel[id].orEmpty()
-                val maxWindowMm = listOf(hour - 3600L, hour, hour + 3600L)
-                    .mapNotNull { map[it]?.precipitationMm }
-                    .maxOrNull() ?: 0.0
-                val w = precipWeights[id] ?: 0.0
-                if (w > 0.0) {
-                    windowWetWeights += (maxWindowMm >= 0.2) to w
-                }
-            }
-            val totalPw = windowWetWeights.sumOf { it.second }.coerceAtLeast(1e-6)
-            val modelWindowPop = (windowWetWeights.filter { it.first }.sumOf { it.second } / totalPw) * 100.0
-
-            val explicitPop = pointsAtHour.values.mapNotNull { it.precipitationProbPct }
-                .takeIf { it.isNotEmpty() }?.average()
-            var popPct = when {
-                ens?.precipProbPct != null -> (0.55 * ens.precipProbPct + 0.45 * modelWindowPop).roundToInt()
-                explicitPop != null -> (0.45 * explicitPop + 0.55 * modelWindowPop).roundToInt()
-                else -> modelWindowPop.roundToInt()
-            }.coerceIn(0, 100)
-
-            val wetValues = precipAtHour.values.filter { it >= 0.1 }.sorted()
+            // --- 3. PRECIPITATION: share of models wet in the hour, conditional wet median (no drizzle smearing) ---
+            val rainAll = here.mapNotNull { (m, p) -> p.precipitationMm?.let { m to max(0.0, it) } }
+            val rainHourly = rainAll.filter { it.first.hourlyRain }
+            val rainVals = (if (rainHourly.size >= 2) rainHourly else rainAll).map { it.second }
+            var popPct = if (rainVals.isEmpty()) 0 else (100.0 * rainVals.count { it >= WET_HOUR_MM } / rainVals.size).roundToInt()
+            val wetValues = rainVals.filter { it >= 0.1 }.sorted()
             var conditionalMm = when {
                 popPct >= 30 && wetValues.isNotEmpty() -> median(wetValues)
                 popPct in 20..29 && wetValues.isNotEmpty() -> median(wetValues) * ((popPct - 15) / 15.0)
                 else -> 0.0
             }
-            var peakMm = max(
-                if (precipAtHour.isNotEmpty()) quantile(precipAtHour.values.toList(), 0.90) else 0.0,
-                ens?.precipP90Mm ?: 0.0,
-            )
+            var peakMm = if (rainVals.isNotEmpty()) quantile(rainVals, 0.90) else 0.0
 
             // Cross-fade with live DWD radar nowcast for Germany at hours 0 and 1
             if (hasRadarNowcast && signedLeadHours == 0) {
@@ -300,107 +225,49 @@ object WeatherFusionEngine {
                 if (radarHour1Mm >= 0.2) popPct = max(popPct, 75)
             }
 
-            // --- 4. WIND SPEED (SCALAR), DIRECTION (VECTOR), GUSTS (MEDIAN + PEAK) ---
-            val rawWinds = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.windSpeed10mKmh?.let { id to max(0.0, it) }
-            }.toMap()
-            val isGale = rawWinds.values.any { it >= 54.0 } // >= 15 m/s
-            val windWeights = resolveWeights(
-                rawWinds.keys, region, WeatherVariable.WIND_SPEED, leadHours,
-                multipliersByVar[WeatherVariable.WIND_SPEED].orEmpty(), isGale,
-            )
-            val mergedWindSpeed = if (rawWinds.isNotEmpty()) weightedMean(rawWinds, windWeights) else 0.0
-
-            val (mergedWindDir, isWindVariable) = computeCircularWindDirection(pointsAtHour, windWeights, mergedWindSpeed)
-
-            val rawGusts = pointsAtHour.mapNotNull { (id, pt) ->
-                if (!id.supportsNativeGusts) null else pt.windGusts10mKmh?.let { id to max(0.0, it) }
-            }.toMap()
-            val gustWeights = resolveWeights(
-                rawGusts.keys, region, WeatherVariable.WIND_GUSTS, leadHours,
-                multipliersByVar[WeatherVariable.WIND_GUSTS].orEmpty(), isGale,
-            )
-            val mergedGustMedian = if (rawGusts.isNotEmpty()) {
-                weightedMedian(rawGusts, gustWeights)
-            } else {
-                mergedWindSpeed * 1.4
+            // --- 4. WIND SPEED (SCALAR MEAN), DIRECTION (VECTOR), GUSTS (MEDIAN + UPPER PERCENTILE) ---
+            val winds = here.mapNotNull { (m, p) -> p.windSpeed10mKmh?.let { m to max(0.0, it) } }
+            val ww: Map<Member, Double> = when (windRule) {
+                WindRule.PLAIN_MEAN -> winds.associate { it.first to 1.0 / winds.size }
+                WindRule.TEMPERATURE_WEIGHTS -> weightsFor(k, WeatherVariable.TEMPERATURE, winds.map { it.first }, leadDays, ::taper)
             }
-            val mergedGustPeak = max(
-                mergedGustMedian,
-                rawGusts.values.maxOrNull() ?: mergedGustMedian,
+            val mergedWindSpeed = if (winds.isNotEmpty()) winds.sumOf { (m, x) -> ww.getValue(m) * x } else 0.0
+            val (mergedWindDir, isWindVariable) = computeCircularWindDirection(
+                here.associate { (m, p) -> m.primary to p },
+                ww.mapKeys { it.key.primary },
+                mergedWindSpeed,
             )
+            val gustVals = here.mapNotNull { (m, p) -> if (!m.nativeGusts) null else p.windGusts10mKmh?.let { max(0.0, it) } }
+            val mergedGustMedian = if (gustVals.isNotEmpty()) median(gustVals) else mergedWindSpeed * 1.4
+            // An upper percentile, not the single highest model: the highest of 13 models runs higher than the highest of 8.
+            val mergedGustPeak = max(mergedGustMedian, if (gustVals.size >= 4) quantile(gustVals, 0.90) else gustVals.maxOrNull() ?: mergedGustMedian)
 
-            // --- 5. CLOUD COVER (BIMODAL FOG/STRATUS DETECTOR) & SOLAR ---
-            val rawClouds = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.cloudCoverPct?.let { id to it.coerceIn(0.0, 100.0) }
-            }.toMap()
-            val hasClear = rawClouds.values.any { it <= 20.0 }
-            val hasOvercast = rawClouds.values.any { it >= 80.0 }
-            val cloudBimodal = rawClouds.size >= 2 && hasClear && hasOvercast
-            val mergedCloud = if (rawClouds.isEmpty()) {
-                50.0
-            } else if (cloudBimodal) {
-                // Avoid fake "50% partly cloudy": pick highest-resolution model available
-                rawClouds.entries.minByOrNull { it.key.resolutionKm }?.value ?: median(rawClouds.values.toList())
-            } else {
-                val cw = resolveWeights(
-                    rawClouds.keys, region, WeatherVariable.CLOUD_COVER, leadHours,
-                    multipliersByVar[WeatherVariable.CLOUD_COVER].orEmpty(), false,
-                )
-                weightedMedian(rawClouds, cw)
-            }
-
-            val rawSolar = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.solarRadiationWm2?.let { id to max(0.0, it) }
-            }.toMap()
-            val mergedSolar = if (rawSolar.isNotEmpty()) {
-                val sw = resolveWeights(
-                    rawSolar.keys, region, WeatherVariable.SOLAR_RADIATION, leadHours,
-                    multipliersByVar[WeatherVariable.SOLAR_RADIATION].orEmpty(), false,
-                )
-                weightedMean(rawSolar, sw)
-            } else {
-                0.0
-            }
+            // --- 5. CLOUD COVER & SOLAR: median (13% better than the mean for clouds at one day, dev app 6f) ---
+            val cloudVals = here.mapNotNull { (_, p) -> p.cloudCoverPct?.coerceIn(0.0, 100.0) }
+            val cloudBimodal = cloudVals.size >= 2 && cloudVals.any { it <= 20.0 } && cloudVals.any { it >= 80.0 }
+            val mergedCloud = if (cloudVals.isEmpty()) 50.0 else median(cloudVals)
+            val solarVals = here.mapNotNull { (_, p) -> p.solarRadiationWm2?.let { max(0.0, it) } }
+            val mergedSolar = if (solarVals.isNotEmpty()) median(solarVals) else 0.0
 
             // --- 6. FREEZING LEVEL, WET-BULB SNOW & FOG HEURISTIC ---
-            val rawFreezing = pointsAtHour.mapNotNull { (id, pt) ->
-                pt.freezingLevelM?.let { id to it }
-            }.toMap()
-            val mergedFreezing = if (rawFreezing.isNotEmpty()) {
-                val fw = resolveWeights(
-                    rawFreezing.keys, region, WeatherVariable.FREEZING_LEVEL, leadHours,
-                    emptyMap(), false,
-                )
-                val nonZero = fw.filterValues { it > 0.0 }
-                if (nonZero.isNotEmpty()) weightedMedian(rawFreezing, nonZero) else median(rawFreezing.values.toList())
-            } else {
-                null
-            }
-
-            val mergedPressure = pointsAtHour.values.mapNotNull { it.pressureMslHpa }
-                .takeIf { it.isNotEmpty() }?.average()
+            val freezingVals = here.mapNotNull { (_, p) -> p.freezingLevelM }
+            val mergedFreezing = if (freezingVals.isNotEmpty()) median(freezingVals) else null
+            val mergedPressure = here.mapNotNull { (_, p) -> p.pressureMslHpa }.takeIf { it.isNotEmpty() }?.average()
 
             // Snowfall (cm/h) & Snowpack Depth (cm) favoring 1-2 km convection-permitting models
-            val highResSnowfall = pointsAtHour.filter { it.key.isRegionalHighRes }
-                .values.mapNotNull { it.snowfallCm }
-                .ifEmpty { pointsAtHour.values.mapNotNull { it.snowfallCm } }
+            val highResSnowfall = here.filter { it.first.regionalHighRes }.mapNotNull { it.second.snowfallCm }
+                .ifEmpty { here.mapNotNull { it.second.snowfallCm } }
             val wetSnowModels = highResSnowfall.filter { it >= 0.05 }
-            val mergedSnowfallCm = if (popPct >= 25 && wetSnowModels.isNotEmpty()) {
-                median(wetSnowModels)
-            } else {
-                0.0
-            }
-            val snowDepthVals = pointsAtHour.filter { it.key.isRegionalHighRes }
-                .values.mapNotNull { it.snowDepthCm }
-                .ifEmpty { pointsAtHour.values.mapNotNull { it.snowDepthCm } }
+            val mergedSnowfallCm = if (popPct >= 25 && wetSnowModels.isNotEmpty()) median(wetSnowModels) else 0.0
+            val snowDepthVals = here.filter { it.first.regionalHighRes }.mapNotNull { it.second.snowDepthCm }
+                .ifEmpty { here.mapNotNull { it.second.snowDepthCm } }
             val mergedSnowDepthCm = if (snowDepthVals.isNotEmpty()) median(snowDepthVals) else 0.0
 
             val wetBulb = wetBulbTempC(mergedTemp, mergedRh)
             val apparentTemp = apparentTemperatureC(mergedTemp, mergedRh, mergedWindSpeed)
             val fogRisk = (mergedTemp - mergedDewPoint) < 1.5 && mergedWindSpeed < 7.0 && (mergedCloud >= 70.0 || !isDay)
             val snowPhase = wetBulb <= 0.8 || (mergedFreezing != null && mergedFreezing <= location.elevationM + 200.0)
-            val maxCape = pointsAtHour.values.mapNotNull { it.capeJKg }.maxOrNull() ?: 0.0
+            val maxCape = here.mapNotNull { (_, p) -> p.capeJKg }.maxOrNull() ?: 0.0
 
             val condition = synthesizeCondition(
                 isDay = isDay,
@@ -413,17 +280,20 @@ object WeatherFusionEngine {
                 maxCape = maxCape,
             )
 
-            // --- 7. CONFIDENCE & MODEL AGREEMENT ---
-            val tempSpread = tempP90 - tempP10
-            val precipSpread = (precipAtHour.values.maxOrNull() ?: 0.0) - (precipAtHour.values.minOrNull() ?: 0.0)
-            val agreeing = rawTemps.values.count { abs(it - mergedTemp) <= 1.8 }
+            // --- 7. CONFIDENCE & MODEL AGREEMENT (from the models' own spread, as before) ---
+            val precipSpread = (rainAll.maxOfOrNull { it.second } ?: 0.0) - (rainAll.minOfOrNull { it.second } ?: 0.0)
+            val agreeing = tv.count { abs(it - mergedTemp) <= 1.8 }
             val confidence = computeConfidenceScore(
-                tempSpreadC = tempSpread,
+                tempSpreadC = rawP90 - rawP10,
                 precipSpreadMm = precipSpread,
                 cloudBimodal = cloudBimodal,
                 leadHours = leadHours,
-                modelCount = rawTemps.size,
+                modelCount = temps.size,
             )
+
+            // Per-model values for the Models tab and disagreement highlights: every model shown, MOSMIX included.
+            val atHour = displayIndex.mapNotNull { (id, byHour) -> byHour[hour]?.let { id to it } }
+            fun perModel(f: (RawHourlyPoint) -> Double?): Map<ModelId, Double> = atHour.mapNotNull { (id, p) -> f(p)?.let { id to it } }.toMap()
 
             HourlyConsensusPoint(
                 epochHour = hour,
@@ -434,7 +304,7 @@ object WeatherFusionEngine {
                 apparentTempC = apparentTemp,
                 dewPointC = mergedDewPoint,
                 relativeHumidityPct = mergedRh,
-                precipProbPct = popPct,
+                precipProbPct = popPct.coerceIn(0, 100),
                 precipConditionalMm = conditionalMm,
                 precipPeakMm = max(peakMm, conditionalMm),
                 snowfallCm = mergedSnowfallCm,
@@ -455,15 +325,17 @@ object WeatherFusionEngine {
                 condition = condition,
                 confidenceScore = confidence,
                 agreeingModels = agreeing,
-                totalModels = rawTemps.size,
-                perModelTemp = rawTemps,
-                perModelPrecip = precipAtHour,
-                perModelWind = rawWinds,
-                perModelGusts = rawGusts,
-                perModelDewPoint = rawDewPoints,
-                perModelClouds = rawClouds,
-                perModelSolar = rawSolar,
-                perModelFreezingLvl = rawFreezing,
+                totalModels = temps.size,
+                perModelTemp = atHour.mapNotNull { (id, p) ->
+                    p.temperature2m?.let { id to adjustModelElevationIfNeeded(id, it, modelElevationMap, location.elevationM, effectiveLapseRate) }
+                }.toMap(),
+                perModelPrecip = perModel { it.precipitationMm?.let { x -> max(0.0, x) } },
+                perModelWind = perModel { it.windSpeed10mKmh?.let { x -> max(0.0, x) } },
+                perModelGusts = atHour.mapNotNull { (id, p) -> if (!id.supportsNativeGusts) null else p.windGusts10mKmh?.let { id to max(0.0, it) } }.toMap(),
+                perModelDewPoint = perModel { p -> p.dewPoint2m ?: if (p.temperature2m != null && p.relativeHumidity2m != null) dewPointFromTempRh(p.temperature2m, p.relativeHumidity2m) else null },
+                perModelClouds = perModel { it.cloudCoverPct?.coerceIn(0.0, 100.0) },
+                perModelSolar = perModel { it.solarRadiationWm2?.let { x -> max(0.0, x) } },
+                perModelFreezingLvl = perModel { it.freezingLevelM },
             )
         }
 
@@ -473,15 +345,19 @@ object WeatherFusionEngine {
 
         val daily = aggregateDaily(
             allFusedHourly = allFusedHourly,
+            members = members,
+            rawSpreadByHour = rawSpreadByHour,
+            k = k,
+            location = location,
             cityZone = cityZone,
             nowEpochSec = nowEpochSec,
         )
         val disagreements = detectDisagreementHighlights(hourlyConsensus.take(72))
         val calibrationSummaries = buildCalibrationSummaries(
-            region = region,
             rawModels = rawModels,
+            members = members,
+            k = k,
             calibrationRecords = calibrationRecords,
-            multipliersByVar = multipliersByVar,
         )
         val astronomy = AstronomyEngine.compute(
             lat = location.lat,
@@ -520,37 +396,6 @@ object WeatherFusionEngine {
         val stationElev = modelElevations[modelId] ?: return tempC
         if (abs(stationElev - targetElevM) <= 25.0) return tempC
         return CalibrationEngine.adjustTempWithLapseRate(tempC, stationElev, targetElevM, lapseRateCPer100m)
-    }
-
-    private fun resolveWeights(
-        models: Set<ModelId>,
-        region: com.millibar.app.domain.model.RegionTag,
-        variable: WeatherVariable,
-        leadHours: Int,
-        multipliers: Map<ModelId, Double>,
-        isExtreme: Boolean,
-    ): Map<ModelId, Double> {
-        val hasIconCh1 = ModelId.ICON_CH1 in models
-        val hasFineIconRegional = ModelId.ICON_D2 in models || ModelId.ICON_2I in models
-        val raw = models.associateWith { m ->
-            // Prevent nested ICON sibling double-counting when finer nest is present at this hour:
-            // ICON-CH1 (1 km, 0..33h) seamlessly hands off to ICON-CH2 (2.1 km, 34..120h) at +34h!
-            val prior = when {
-                m == ModelId.ICON_CH2 && hasIconCh1 -> 0.0
-                m == ModelId.ICON_EU && hasFineIconRegional ->
-                    RegionResolver.priorWeight(region, m, variable, leadHours, isExtreme) * 0.25
-                else -> RegionResolver.priorWeight(region, m, variable, leadHours, isExtreme)
-            }
-            val mult = multipliers[m] ?: 1.0
-            prior * mult
-        }
-        val sum = raw.values.sum()
-        return if (sum > 1e-9) {
-            raw.mapValues { it.value / sum }
-        } else {
-            val uniform = 1.0 / models.size.coerceAtLeast(1)
-            models.associateWith { uniform }
-        }
     }
 
     fun computeCircularWindDirection(
@@ -666,6 +511,10 @@ object WeatherFusionEngine {
 
     private fun aggregateDaily(
         allFusedHourly: List<HourlyConsensusPoint>,
+        members: List<Member>,
+        rawSpreadByHour: Map<Long, Double>,
+        k: ModelKnowledge,
+        location: SavedLocation,
         cityZone: ZoneId,
         nowEpochSec: Long,
     ): List<DailyConsensusPoint> {
@@ -683,27 +532,52 @@ object WeatherFusionEngine {
 
                 val tMin = pts.minOf { it.tempC }
                 val tMax = pts.maxOf { it.tempC }
-                val maxSpread = pts.maxOf { it.tempP90C - it.tempP10C }
+                // The models' own spread, as before: it decides the "Temp spread" note, not the calibrated range.
+                val maxSpread = pts.maxOf { rawSpreadByHour[it.epochHour] ?: (it.tempP90C - it.tempP10C) }
                 val maxPop = pts.maxOf { it.precipProbPct }
 
-                // Compute 24h precipitation from median of per-model daily sums so scattered showers
-                // with timing jitter across models never sum to 0.0 mm
-                val modelsInDay = pts.flatMap { it.perModelPrecip.keys }.distinct()
-                val perModelDailySums = modelsInDay.mapNotNull { m ->
-                    val vals = pts.mapNotNull { it.perModelPrecip[m] }
-                    if (vals.size * 2 >= pts.size) vals.sum() else null
+                // Daily figures come from each model's own daily total, then their middle (dev app, measured):
+                // only models that cover every hour of the day count, so a model that ends at noon does not look dry.
+                val date = LocalDate.parse(dateIso)
+                val fullDay = pts.size == ((date.plusDays(1).atStartOfDay(cityZone).toEpochSecond() - date.atStartOfDay(cityZone).toEpochSecond()) / 3600L).toInt()
+                val hours = pts.map { it.epochHour }
+                fun totals(onlyHourly: Boolean = false, f: (RawHourlyPoint) -> Double?): List<Double> = if (!fullDay) emptyList() else members.mapNotNull { m ->
+                    if (onlyHourly && !m.hourlyRain) return@mapNotNull null
+                    val v = hours.map { h -> m.byHour[h]?.let(f) }
+                    if (v.all { it != null }) v.sumOf { it!! } else null
                 }
-                val hourlyCondSum = pts.sumOf { it.precipConditionalMm }
-                val modelDailyMedian = if (maxPop >= 20 && perModelDailySums.isNotEmpty()) {
-                    median(perModelDailySums)
-                } else {
-                    0.0
+                val rainTotals = totals { it.precipitationMm?.let { x -> max(0.0, x) } }
+                val leadMid = (((hours.first() - nowEpochSec) + (hours.last() - nowEpochSec)) / 2.0 / 86_400.0).coerceAtLeast(0.0)
+                // Calibrated chance of a wet day (>= 1 mm): logistic on the share of models and their mean amount (dev app 6f, 6g).
+                // Replay, Dec 2026: Brier skill 0.54–0.69 at 1 day against 0.46–0.55 for the highest hourly PoP of v0.1.1.
+                val chancePct: Int = run {
+                    val event = k.rainChance(0.0, 0.0, leadMid)?.eventMm ?: 1.0
+                    val c = if (rainTotals.size >= 4) k.rainChance(rainTotals.count { it >= event }.toDouble() / rainTotals.size, rainTotals.average(), leadMid) else null
+                    when {
+                        c != null -> ((c.p * 100.0 / 5.0).roundToInt() * 5).coerceIn(5, 95)
+                        rainTotals.size >= 2 -> (100.0 * rainTotals.count { it >= event } / rainTotals.size).roundToInt()
+                        else -> maxPop
+                    }
                 }
-                val expSum = max(hourlyCondSum, modelDailyMedian)
-                val peakSum = max(pts.sumOf { it.precipPeakMm }, expSum)
-                val snowSum = pts.sumOf { it.snowfallCm }
+                val expSum = if (rainTotals.size >= 2) median(rainTotals) else pts.sumOf { it.precipConditionalMm }
+                val peakSum = max(
+                    expSum,
+                    when {
+                        rainTotals.size >= 4 -> quantile(rainTotals, 0.90)
+                        rainTotals.size >= 2 -> rainTotals.max()
+                        else -> pts.sumOf { it.precipPeakMm }
+                    },
+                )
+                val snowTotals = totals { it.snowfallCm?.let { x -> max(0.0, x) } }
+                val snowSum = if (snowTotals.size >= 2) median(snowTotals) else pts.sumOf { it.snowfallCm }
                 val maxWind = pts.maxOf { it.windSpeedKmh }
-                val maxGust = pts.maxOf { it.windGustPeakKmh }
+                // The day's highest gust: the middle of each model's own highest, not the highest hour of their median nor
+                // the highest model (replay: error 7–54% smaller one day ahead).
+                val ownHighest = if (!fullDay) emptyList() else members.filter { it.nativeGusts }.mapNotNull { m ->
+                    val v = hours.map { h -> m.byHour[h]?.windGusts10mKmh }
+                    if (v.all { it != null }) v.maxOf { it!! } else null
+                }
+                val maxGust = if (ownHighest.size >= 2) median(ownHighest) else pts.maxOf { it.windGustMedianKmh }
 
                 val futureOrAllPts = if (isToday) {
                     pts.filter { it.epochHour >= currentHour }.ifEmpty { pts }
@@ -745,7 +619,7 @@ object WeatherFusionEngine {
                     tempMinC = tMin,
                     tempMaxC = tMax,
                     tempSpreadC = maxSpread,
-                    precipProbMaxPct = maxPop,
+                    precipProbMaxPct = chancePct,
                     precipExpectedSumMm = expSum,
                     precipPeakSumMm = peakSum,
                     snowfallSumCm = snowSum,
@@ -886,49 +760,43 @@ object WeatherFusionEngine {
         return list
     }
 
+    /**
+     * The Models tab table: each model's blend weight one day ahead (shipped figures, with local station learning where it
+     * applies) next to its locally verified bias and error. MOSMIX stays a scored baseline and gets no weight.
+     */
     private fun buildCalibrationSummaries(
-        region: com.millibar.app.domain.model.RegionTag,
         rawModels: List<RawModelForecast>,
+        members: List<Member>,
+        k: ModelKnowledge,
         calibrationRecords: Map<Pair<ModelId, WeatherVariable>, CalibrationEngine.CalibrationRecord>,
-        multipliersByVar: Map<WeatherVariable, Map<ModelId, Double>>,
     ): List<ModelCalibrationSummary> {
-        val activeSet = (rawModels.map { it.modelId } + calibrationRecords.keys.map { it.first })
-            .distinct()
-        val hasFineIconRegional = ModelId.ICON_D2 in activeSet || ModelId.ICON_2I in activeSet
-        val hasIconCh1 = ModelId.ICON_CH1 in activeSet
-
+        val activeSet = (rawModels.map { it.modelId } + calibrationRecords.keys.map { it.first }).distinct()
+        fun weightsAt(kn: ModelKnowledge, variable: WeatherVariable): Map<ModelId, Double> {
+            if (members.isEmpty()) return emptyMap()
+            val w = if (variable == WeatherVariable.TEMPERATURE || variable == WeatherVariable.DEW_POINT) {
+                weightsFor(kn, variable, members, 1.0) { 1.0 }
+            } else {
+                members.associateWith { 1.0 / members.size }
+            }
+            return w.mapKeys { it.key.primary }
+        }
         return WeatherVariable.entries.flatMap { variable ->
-            val mults = multipliersByVar[variable].orEmpty()
-            val rawPriors = activeSet.associateWith { m ->
-                when {
-                    m.isBenchmarkOnly -> 0.0
-                    m == ModelId.ICON_CH2 && hasIconCh1 -> 0.0
-                    m == ModelId.ICON_EU && hasFineIconRegional ->
-                        RegionResolver.priorWeight(region, m, variable, leadHours = 24) * 0.25
-                    else -> RegionResolver.priorWeight(region, m, variable, leadHours = 24)
-                }
-            }
-            val priorSum = rawPriors.values.sum().coerceAtLeast(1e-6)
-            val effRaw = activeSet.associateWith { m ->
-                if (m.isBenchmarkOnly) 0.0 else (rawPriors[m] ?: 0.0) * (mults[m] ?: 1.0)
-            }
-            val effSum = effRaw.values.sum().coerceAtLeast(1e-6)
-
+            val prior = weightsAt(Statistics.shipped, variable)
+            val effective = weightsAt(k, variable)
             activeSet.mapNotNull { id ->
                 val rec = calibrationRecords[id to variable]
-                // Only include benchmark-only models if present in rawModels or have verified samples
-                if (id.isBenchmarkOnly && rec == null && rawModels.none { it.modelId == id }) {
-                    return@mapNotNull null
-                }
+                if (id.isBenchmarkOnly && rec == null && rawModels.none { it.modelId == id }) return@mapNotNull null
+                val p = prior[id] ?: 0.0
+                val e = effective[id] ?: 0.0
                 ModelCalibrationSummary(
                     modelId = id,
                     variable = variable,
                     sampleCount = rec?.sampleCount ?: 0,
                     ewmaBias = rec?.ewmaBias ?: 0.0,
                     ewmaMae = rec?.ewmaMae ?: 0.0,
-                    priorWeight = if (id.isBenchmarkOnly) 0.0 else (rawPriors[id] ?: 0.0) / priorSum,
-                    effectiveWeight = if (id.isBenchmarkOnly) 0.0 else (effRaw[id] ?: 0.0) / effSum,
-                    weightMultiplier = if (id.isBenchmarkOnly) 0.0 else (mults[id] ?: 1.0),
+                    priorWeight = p,
+                    effectiveWeight = e,
+                    weightMultiplier = if (p > 1e-9) e / p else if (e > 0) 1.0 else 0.0,
                 )
             }.sortedWith(
                 compareBy<ModelCalibrationSummary> { it.modelId.isBenchmarkOnly }
@@ -938,28 +806,7 @@ object WeatherFusionEngine {
         }
     }
 
-    private fun weightedMean(values: Map<ModelId, Double>, weights: Map<ModelId, Double>): Double {
-        var num = 0.0
-        var den = 0.0
-        values.forEach { (id, v) ->
-            val w = weights[id] ?: 0.0
-            num += w * v
-            den += w
-        }
-        return if (den > 1e-9) num / den else values.values.average()
-    }
 
-    private fun weightedMedian(values: Map<ModelId, Double>, weights: Map<ModelId, Double>): Double {
-        val sorted = values.entries.sortedBy { it.value }
-        val total = sorted.sumOf { weights[it.key] ?: 0.0 }
-        if (total <= 1e-9) return median(sorted.map { it.value })
-        var acc = 0.0
-        for (entry in sorted) {
-            acc += weights[entry.key] ?: 0.0
-            if (acc >= total / 2.0) return entry.value
-        }
-        return sorted.last().value
-    }
 
     private fun median(values: List<Double>): Double = quantile(values, 0.5)
 

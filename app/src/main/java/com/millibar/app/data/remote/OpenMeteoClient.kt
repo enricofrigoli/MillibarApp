@@ -3,6 +3,7 @@ package com.millibar.app.data.remote
 import com.millibar.app.domain.RegionResolver
 import com.millibar.app.domain.model.AirQualityHourlyPoint
 import com.millibar.app.domain.model.AirQualitySnapshot
+import com.millibar.app.domain.engine.Merge
 import com.millibar.app.domain.model.EnsembleSpreadPoint
 import com.millibar.app.domain.model.ModelId
 import com.millibar.app.domain.model.PreviousRunHourlyPoint
@@ -34,12 +35,13 @@ class OpenMeteoClient(
     private val httpClient: OkHttpClient,
     private val json: Json,
 ) {
+    // Not requested since the accuracy port: precipitation_probability (the hourly chance is the share of models) and is_day
+    // (day and night come from the sun's position). Every variable costs quota for each of the ~22 model names.
     private val hourlyVars = listOf(
         "temperature_2m",
         "dew_point_2m",
         "relative_humidity_2m",
         "precipitation",
-        "precipitation_probability",
         "snowfall",
         "snow_depth",
         "wind_speed_10m",
@@ -50,7 +52,6 @@ class OpenMeteoClient(
         "freezing_level_height",
         "pressure_msl",
         "cape",
-        "is_day",
     ).joinToString(",")
 
     suspend fun fetchMultiModelForecast(
@@ -161,37 +162,8 @@ class OpenMeteoClient(
     }
 
     companion object {
-        /**
-         * One forecast from several names of the same run: for each hour and variable the first name that has a value wins.
-         * AROME HD lacks clouds, pressure and radiation that plain AROME has; ICON global continues ICON-EU after 120 h.
-         */
-        fun mergeNames(parts: List<List<RawHourlyPoint>>): List<RawHourlyPoint> {
-            if (parts.size <= 1) return parts.firstOrNull().orEmpty()
-            val indexed = parts.map { p -> p.associateBy { it.epochHour } }
-            return indexed.flatMap { it.keys }.toSortedSet().map { h ->
-                val pts = indexed.mapNotNull { it[h] }
-                fun <T> first(f: (RawHourlyPoint) -> T?): T? = pts.firstNotNullOfOrNull(f)
-                RawHourlyPoint(
-                    epochHour = h,
-                    temperature2m = first { it.temperature2m },
-                    dewPoint2m = first { it.dewPoint2m },
-                    relativeHumidity2m = first { it.relativeHumidity2m },
-                    precipitationMm = first { it.precipitationMm },
-                    precipitationProbPct = first { it.precipitationProbPct },
-                    snowfallCm = first { it.snowfallCm },
-                    snowDepthCm = first { it.snowDepthCm },
-                    windSpeed10mKmh = first { it.windSpeed10mKmh },
-                    windDirection10mDeg = first { it.windDirection10mDeg },
-                    windGusts10mKmh = first { it.windGusts10mKmh },
-                    cloudCoverPct = first { it.cloudCoverPct },
-                    solarRadiationWm2 = first { it.solarRadiationWm2 },
-                    freezingLevelM = first { it.freezingLevelM },
-                    pressureMslHpa = first { it.pressureMslHpa },
-                    capeJKg = first { it.capeJKg },
-                    isDay = pts.first().isDay,
-                )
-            }
-        }
+        /** AROME HD lacks clouds, pressure and radiation that plain AROME has; ICON global continues ICON-EU after 120 h. */
+        fun mergeNames(parts: List<List<RawHourlyPoint>>): List<RawHourlyPoint> = Merge.points(parts)
     }
 
     /**
