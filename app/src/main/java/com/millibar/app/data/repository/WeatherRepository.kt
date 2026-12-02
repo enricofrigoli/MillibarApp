@@ -303,7 +303,8 @@ class WeatherRepository(
         val bsCurrentObs = bundleSource.currentObsJson?.let {
             runCatching { json.decodeFromString<CurrentObservation>(it) }.getOrNull()
         }?.takeIf {
-            it.stationDistanceKm == null || it.stationDistanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+            // Only a station that stands for the place: within 20 km and 200 m of height (StationConstants).
+            StationConstants.standsForPlace(it.stationDistanceKm, it.stationElevationM, location.elevationM)
         }?.takeIf { obs ->
             // Bright Sky's nearest station is never the main figure while the checks hold it under suspicion.
             liveTelemetry?.stations.orEmpty().none { it.kind == LiveStationKind.DWD_SYNOP && it.name == obs.stationName && it.suspect }
@@ -534,7 +535,7 @@ class WeatherRepository(
         }
         val past24hDwdDef = async {
             if (isGermany) {
-                runCatching { brightSky.fetchPast24hSynopHistory(location.lat, location.lon) }.getOrNull()
+                runCatching { brightSky.fetchPast24hSynopHistory(location.lat, location.lon, location.elevationM) }.getOrNull()
             } else {
                 null
             }
@@ -676,7 +677,9 @@ class WeatherRepository(
             lat = location.lat,
             lon = location.lon,
             targetElevationM = location.elevationM,
+            maxDistanceKm = StationConstants.OWN_STATION_MAX_KM,
             exclude = exclude,
+            maxHeightDiffM = StationConstants.OWN_STATION_MAX_HEIGHT_DIFF_M,
         ) ?: return null
         if (rawObs.size < 6) return null
         val points = rawObs.map { pt ->
@@ -712,7 +715,7 @@ class WeatherRepository(
             lat = location.lat,
             lon = location.lon,
             maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
-        ).filter { italianArpa.readingIdOf(it) !in exclude }.minByOrNull {
+        ).filter { italianArpa.readingIdOf(it) !in exclude && StationConstants.standsForPlace(it.distanceKm, it.elevationM, location.elevationM) }.minByOrNull {
             CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM)
         } ?: return null
 
@@ -808,7 +811,7 @@ class WeatherRepository(
                 it.kind.isOfficialReference &&
                     it.temperatureC != null &&
                     !it.suspect &&
-                    it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
+                    StationConstants.standsForPlace(it.distanceKm, it.elevationM, targetElevationM)
             }
             .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, targetElevationM, (System.currentTimeMillis() / 1000L - it.observedAtEpochSec) / 60.0) }
             ?: return null

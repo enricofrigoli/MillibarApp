@@ -191,9 +191,11 @@ class BrightSkyClient(
      * Fetches actual past 24-hour hourly DWD SYNOP station observations (strictly <= 40 km)
      * for Temperature, Rain, Humidity, Solar Radiation, Wind & Gusts in the Now tab.
      */
+    /** The past 24 hours of the DWD stations that stand for the place (StationConstants.standsForPlace). */
     suspend fun fetchPast24hSynopHistory(
         lat: Double,
         lon: Double,
+        placeElevationM: Double,
     ): Triple<String?, Double?, List<com.millibar.app.domain.model.Past24hHourlyPoint>> =
         withContext(Dispatchers.IO) {
             val nowInst = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
@@ -203,7 +205,7 @@ class BrightSkyClient(
                 .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
                 .addQueryParameter("date", startInst.toString())
                 .addQueryParameter("last_date", nowInst.toString())
-                .addQueryParameter("max_dist", "40000")
+                .addQueryParameter("max_dist", "%.0f".format(Locale.US, com.millibar.app.domain.model.StationConstants.OWN_STATION_MAX_KM * 1000))
                 .addQueryParameter("tz", "Etc/UTC")
                 .build()
 
@@ -218,10 +220,10 @@ class BrightSkyClient(
                 val obsType = o["observation_type"]?.jsonPrimitive?.contentOrNull ?: ""
                 if (obsType != "synop" && obsType != "historical" && obsType != "current") return@forEach
                 val distKm = (o["distance"]?.jsonPrimitive?.doubleOrNull ?: Double.MAX_VALUE) / 1000.0
-                if (distKm > com.millibar.app.domain.model.StationConstants.MAX_STATION_DISTANCE_KM) return@forEach
                 val id = o["id"]?.jsonPrimitive?.intOrNull ?: return@forEach
                 val name = o["station_name"]?.jsonPrimitive?.contentOrNull ?: "DWD Station"
                 val height = o["height"]?.jsonPrimitive?.doubleOrNull
+                if (!com.millibar.app.domain.model.StationConstants.standsForPlace(distKm, height, placeElevationM)) return@forEach
                 obsSources[id] = SourceMeta(name, height, distKm)
             }
             if (obsSources.isEmpty()) return@withContext Triple(null, null, emptyList())

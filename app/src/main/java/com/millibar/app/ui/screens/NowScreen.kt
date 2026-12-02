@@ -1,5 +1,6 @@
 package com.millibar.app.ui.screens
 
+import com.millibar.app.ui.components.ConditionIcon
 import androidx.compose.material3.TextButton
 import com.millibar.app.ui.components.DpcRadarBar
 import com.millibar.app.domain.trust.TrustLevel
@@ -131,6 +132,11 @@ fun NowScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // 0. Today in one line: the same numbers as the top of the Forecast tab (temperature now, sky, feels-like, high/low)
+        item(key = "today_line") {
+            NowTodayLine(bundle = bundle, nowPoint = nowPoint)
+        }
+
         // 1. Right Now Essentials: Wind, Humidity, Pressure & AQI
         item(key = "current_essentials") {
             CurrentEssentialsGrid(
@@ -1833,6 +1839,48 @@ private fun trustFailure(e: Evidence): String {
             tr("Its current reading is $size° warmer than its neighbours'.", "Ihr aktueller Wert ist $size° wärmer als der ihrer Nachbarn.", "Il valore attuale è $size° più caldo di quello delle vicine.")
         } else {
             tr("Its current reading is $size° colder than its neighbours'.", "Ihr aktueller Wert ist $size° kälter als der ihrer Nachbarn.", "Il valore attuale è $size° più freddo di quello delle vicine.")
+        }
+    }
+}
+
+/** Today at a glance for the Now tab: Millibar's temperature for this hour, the sky, feels-like and today's high and low. */
+@Composable
+private fun NowTodayLine(bundle: FusedForecastBundle, nowPoint: HourlyConsensusPoint) {
+    val today = remember(bundle.daily, bundle.fetchedAtEpochSec, bundle.timezoneId) {
+        val zone = runCatching { java.time.ZoneId.of(bundle.timezoneId) }.getOrDefault(java.time.ZoneId.systemDefault())
+        val iso = java.time.Instant.ofEpochSecond(bundle.fetchedAtEpochSec).atZone(zone).toLocalDate().toString()
+        bundle.daily.firstOrNull { it.dateIso == iso }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ConditionIcon(condition = nowPoint.condition, size = 28.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${nowPoint.tempC.roundToInt()}° · ${nowPoint.condition.label}",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    append(tr("Feels ${nowPoint.apparentTempC.roundToInt()}°", "Gefühlt ${nowPoint.apparentTempC.roundToInt()}°", "Percepita ${nowPoint.apparentTempC.roundToInt()}°"))
+                    today?.let { d ->
+                        append(
+                            tr(
+                                "  ·  H ${d.tempMaxC.roundToInt()}°  L ${d.tempMinC.roundToInt()}°",
+                                "  ·  H ${d.tempMaxC.roundToInt()}°  T ${d.tempMinC.roundToInt()}°",
+                                "  ·  Max ${d.tempMaxC.roundToInt()}°  Min ${d.tempMinC.roundToInt()}°",
+                            ),
+                        )
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

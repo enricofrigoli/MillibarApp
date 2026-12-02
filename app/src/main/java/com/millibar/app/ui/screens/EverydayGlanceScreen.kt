@@ -322,7 +322,7 @@ private fun HeroSummaryCard(
 
             Spacer(Modifier.height(14.dp))
 
-            // Nearest station's reading (strictly <= 40 km, tappable to open Now telemetry). Shown for reference only: the forecast is
+            // Nearest station's reading (within 20 km and 200 m of height, StationConstants.standsForPlace; tappable to open Now). Shown for reference only: the forecast is
             // corrected from at least five stations together (CurrentAdjustment), never from this one alone.
             bundle.currentObservation?.let { obs ->
                 Row(

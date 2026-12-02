@@ -44,6 +44,8 @@ $$\text{score}(s) = d_{\text{km}}(s) + 0.05\,|z_s - z_{\text{city}}| + 0.1\,\max
 
 An airport METAR within `5 km` and `50 m` of a national station is the same air and is merged onto it.
 
+A station stands for the place itself (the past-24h chart, the Forecast tab's station line) only within `20 km` and `200 m` of height (`StationConstants.standsForPlace`); otherwise the model analysis is shown and labelled as such. Replay on the dev app's 47 Lombardy and Black Forest stations (Jul–Nov 2026), each in turn as the place, the chosen station height-corrected, against the model at the place: hourly error `1.26°C` with any station within 40 km, `1.21°C` with 20 km and 200 m (Black Forest `1.79 → 1.49`, Lombardy plain `0.96` both, Lombardy valleys `1.21 → 1.24`), `1.33°C` with the dev app's 10 km and 100 m (the model too often). Stations more than 200 m higher or lower were worse than the model on average. A station the user pinned keeps the 40 km limit; the Now tab's station list, wind and humidity tiles and model-vs-station card keep 40 km (not measured for those).
+
 ### Station Trust (On-Device Checks)
 Ported from the dev app ([`domain/trust`](../app/src/main/java/com/millibar/app/domain/trust)). Millibar keeps an hourly archive of the stations around each saved place (`station_hours`, 70 days): what every live refresh fetches, plus the history DWD (Bright Sky), MeteoHub, GeoSphere and MeteoSwiss serve without a login (see DATA_SOURCES). From 60 days of it, each station is compared with up to eight neighbours within `60 km` and `150 m` of height (moved to its height at `0.65°/100 m`) and with the sun:
 

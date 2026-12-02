@@ -7,6 +7,20 @@ import kotlinx.serialization.Serializable
 object StationConstants {
     /** Hard maximum radius (km) for displaying or anchoring to any live weather or AQ station. */
     const val MAX_STATION_DISTANCE_KM: Double = 40.0
+
+    /**
+     * A station stands for the place's own temperature (the past-24h chart, the Forecast tab's station line) only within
+     * these. Replay on the dev app's 47 Lombardy and Black Forest stations (Jul-Nov 2026), each in turn as the place,
+     * station height-corrected against the model at the place: hourly error 1.26°C with any station within 40 km, 1.21°C
+     * with 20 km and 200 m (Black Forest 1.79 -> 1.49, Lombardy plain 0.96 both, Lombardy valleys 1.21 -> 1.24). Stations
+     * more than 200 m higher or lower were worse than the model on average; the dev app's 10 km and 100 m gave 1.33°C.
+     */
+    const val OWN_STATION_MAX_KM: Double = 20.0
+    const val OWN_STATION_MAX_HEIGHT_DIFF_M: Double = 200.0
+
+    fun standsForPlace(distanceKm: Double?, stationElevationM: Double?, placeElevationM: Double): Boolean =
+        distanceKm != null && distanceKm <= OWN_STATION_MAX_KM &&
+            stationElevationM != null && kotlin.math.abs(stationElevationM - placeElevationM) <= OWN_STATION_MAX_HEIGHT_DIFF_M
 }
 
 @Serializable
