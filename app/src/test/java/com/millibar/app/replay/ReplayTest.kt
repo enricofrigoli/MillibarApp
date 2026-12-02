@@ -3,6 +3,12 @@ package com.millibar.app.replay
 import com.millibar.app.domain.AstronomyEngine
 import com.millibar.app.domain.RegionResolver
 import com.millibar.app.domain.WeatherFusionEngine
+import com.millibar.app.domain.engine.Learned
+import com.millibar.app.domain.engine.LocalKnowledge
+import com.millibar.app.domain.engine.ModelKnowledge
+import com.millibar.app.domain.engine.PooledLearner
+import com.millibar.app.domain.engine.Site
+import com.millibar.app.domain.engine.Statistics
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.ModelId
 import com.millibar.app.domain.model.RawHourlyPoint
@@ -39,6 +45,8 @@ class ReplayTest {
         System.getProperty("replayWind").orEmpty().takeIf { it.isNotBlank() }?.let { WeatherFusionEngine.windRule = WeatherFusionEngine.WindRule.valueOf(it) }
         val only = System.getProperty("replayGroups").orEmpty().split(",").filter { it.isNotBlank() }.toSet()
         val all = loadStations(dir)
+        allStations = all
+        learn = System.getProperty("replayLearn") == "true"
         val stations = all.filter { only.isEmpty() || it.grp in only }
         val board = Board()
         val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
@@ -106,11 +114,54 @@ class ReplayTest {
         return pred(c, LegacyFusionEngine.fuse(loc, c.now, models, applyCalibration = false))
     }
 
-    private fun current(c: Call, loc: SavedLocation): Pred? {
+    private fun current(c: Call, loc: SavedLocation, knowledge: ModelKnowledge = Statistics.shipped): Pred? {
         val want = RegionResolver.openMeteoModelsFor(loc.regionTag, loc.lat, loc.lon)
         val models = want.mapNotNull { id -> raw(c, id, namesOf(id)) }
         if (models.isEmpty()) return null
-        return pred(c, WeatherFusionEngine.fuse(loc, c.now, models))
+        return pred(c, WeatherFusionEngine.fuse(loc, c.now, models, knowledge = knowledge))
+    }
+
+    // ---------------------------------------------------------------- pooled station learning (Phase 3 experiment)
+
+    @Volatile private var allStations: List<Stn> = emptyList()
+    @Volatile private var learn = false
+    private val learnModels = listOf("icon-d2", "icon-2i", "icon-ch2", "arome", "harmonie", "icon", "ifs", "aifs", "arpege", "ukmo", "gfs", "gem")
+    private val archiveOf = mapOf("icon-d2" to listOf("icon_d2"), "icon-2i" to listOf("italia_meteo_arpae_icon_2i"), "icon-ch2" to listOf("meteoswiss_icon_ch2"),
+        "arome" to listOf("meteofrance_arome_france_hd"), "harmonie" to listOf("knmi_harmonie_arome_europe"), "icon" to listOf("icon_eu", "icon_global"),
+        "ifs" to listOf("ecmwf_ifs"), "aifs" to listOf("ecmwf_aifs025_single"), "arpege" to listOf("arpege_europe"), "ukmo" to listOf("ukmo_global_deterministic_10km"),
+        "gfs" to listOf("gfs_global"), "gem" to listOf("gem_global"))
+    /** Temperature forecasts of every station: lead -> model (learnModels order) -> hourly values on the archive axis. */
+    private val tCache = ConcurrentHashMap<String, Map<Int, Array<FloatArray?>>>()
+
+    private fun temps(dir: File, s: Stn): Map<Int, Array<FloatArray?>> = tCache.computeIfAbsent(s.id) {
+        val fc = loadForecasts(dir, s.id)
+        PooledLearner.LEADS.associateWith { lead ->
+            Array(learnModels.size) { k ->
+                val parts = archiveOf.getValue(learnModels[k]).mapNotNull { fc[it]?.get("temperature_2m")?.get(lead) }
+                if (parts.isEmpty()) null else FloatArray(NT) { i -> parts.firstNotNullOfOrNull { a -> a[i].takeIf { !it.isNaN() } } ?: Float.NaN }
+            }
+        }
+    }
+
+    private fun site(s: Stn) = Site(s.id, s.lat, s.lon, s.h)
+
+    /** Sites the dev app's learner would use: other stations within 60 km with history, nearest and most level first, at most 10. */
+    private fun learnSites(t: Stn): List<Stn> = allStations.filter { it.id != t.id && it.obs["t"] != null && com.millibar.app.domain.engine.Anchoring.km(site(t), site(it)) <= 60.0 }
+        .sortedBy { com.millibar.app.domain.engine.Anchoring.km(site(t), site(it)) + Math.abs(it.h - t.h) * 0.05 }
+
+    /** What the phone would have learned by hour index [endH] (exclusive): the previous 60 days. */
+    private fun learnAt(dir: File, t: Stn, endH: Int): Learned? {
+        val n = (PooledLearner.DAYS * 24).toInt()
+        val from = endH - n
+        if (from < 0) return null
+        val data = learnSites(t).mapNotNull { s ->
+            val obs = DoubleArray(n) { i -> s.o("t", from + i) }
+            if (obs.count { it.isFinite() } < PooledLearner.LEAST_HOURS) return@mapNotNull null
+            val f = temps(dir, s)
+            PooledLearner.SiteData(site(s), obs, PooledLearner.LEADS.associateWith { lead -> Array(learnModels.size) { k -> f.getValue(lead)[k]?.let { a -> DoubleArray(n) { i -> a[from + i].toDouble() } } ?: DoubleArray(n) { Double.NaN } } })
+        }.take(PooledLearner.MOST_SITES)
+        if (data.size < 2) return null
+        return PooledLearner.learn(site(t), data, learnModels, epochOf(from), Statistics.shipped, epochOf(endH))
     }
 
     private fun pred(c: Call, b: FusedForecastBundle): Pred {
@@ -141,6 +192,11 @@ class ReplayTest {
         val zone = zoneOf(s)
         val loc = location(s)
         val leads = fc.values.flatMap { it["temperature_2m"]?.keys.orEmpty() }.filter { it in listOf(1, 3, 5, 7) }.toSortedSet()
+        // Relearned every 7 days, as the app would on Wi-Fi (dev app: at most every 6 days).
+        val weekly = HashMap<Int, LocalKnowledge?>()
+        fun knowledgeAt(issueH: Int): LocalKnowledge? = weekly.getOrPut(Math.floorDiv(issueH, 168)) {
+            learnAt(dir, s, Math.floorDiv(issueH, 168) * 168)?.let { LocalKnowledge(Statistics.shipped, it) }
+        }
         for (lead in leads) {
             var date = LocalDate.of(2025, 11, 10).plusDays(lead + 1L)
             val last = LocalDate.of(2025, 11, 10).plusDays(ND - 2L)
@@ -154,6 +210,12 @@ class ReplayTest {
                     val a = legacy(c, loc)
                     val z = current(c, loc)
                     if (a != null && z != null) score(b, c, a, z)
+                    if (learn && z != null) {
+                        val k = knowledgeAt(((c.now - T0.epochSecond) / 3600).toInt())
+                        if (k != null && k.anchorStations > 0) b.add("pooled|x|${s.grp}|$lead", 1.0)
+                        val l = if (k != null) current(c, loc, k) else z
+                        if (l != null) score(b, c, z, l, "learn:")
+                    }
                 }
                 date = date.plusDays(1)
             }
@@ -169,11 +231,11 @@ class ReplayTest {
         return if (v.size >= 2) v.average() else Double.NaN
     }
 
-    private fun score(b: Board, c: Call, p: Pred, q: Pred) {
+    private fun score(b: Board, c: Call, p: Pred, q: Pred, ns: String = "") {
         val gr = c.s.grp
         val lead = c.lead
         val st = c.s.id
-        fun add(k: String, x: Double) { b.add("$k|$gr|$lead", x); b.add("$k|@$st|$lead", x) }
+        fun add(k: String, x: Double) { b.add("$ns$k|$gr|$lead", x); b.add("$ns$k|@$st|$lead", x) }
         fun pair(metric: String, x: Double, z: Double, y: Double) {
             if (!x.isFinite() || !z.isFinite() || !y.isFinite()) return
             add("$metric|A", ae(x, y)); add("$metric|B", ae(z, y))
@@ -224,7 +286,12 @@ class ReplayTest {
         }
     }
 
-    private fun report(b: Board, stations: List<Stn>): String = buildString {
+    private fun report(b: Board, stations: List<Stn>): String = report(b, stations, "") +
+        if (b.g.keys.any { it.startsWith("learn:") }) "\n\n######## Pooled station learning: A = current engine, B = current engine + learned figures\n" +
+            "Days with a pooled correction: " + stations.map { it.grp }.distinct().sorted().joinToString(" ") { g -> "$g " + (1..7).joinToString("/") { b.n("pooled|x|$g|$it").toString() } } + "\n" +
+            report(b, stations, "learn:") else ""
+
+    private fun report(b: Board, stations: List<Stn>, ns: String): String = buildString {
         val groups = stations.map { it.grp }.distinct().sorted()
         appendLine("Replay: A = Millibar v0.1.1 (frozen copy), B = current engine. Change of B against A, cases.")
         appendLine("Held out for temperature weights and ranges: IT-ER, IT-LO. For the rain chance: IT-ER, IT-LO.")
@@ -232,9 +299,9 @@ class ReplayTest {
             appendLine("\n== $metric" + if (metric == "Tpm_mae") "   (A here = plain mean of all archived models)" else "")
             for (g in groups) {
                 val cells = (1..7).mapNotNull { lead ->
-                    val x = b.mean("$metric|A|$g|$lead") ?: return@mapNotNull null
-                    val z = b.mean("$metric|B|$g|$lead")!!
-                    "L$lead %.3f->%.3f (%+.1f%%, %d)".format(x, z, (z / x - 1) * 100, b.n("$metric|A|$g|$lead"))
+                    val x = b.mean("$ns$metric|A|$g|$lead") ?: return@mapNotNull null
+                    val z = b.mean("$ns$metric|B|$g|$lead")!!
+                    "L$lead %.3f->%.3f (%+.1f%%, %d)".format(x, z, (z / x - 1) * 100, b.n("$ns$metric|A|$g|$lead"))
                 }
                 if (cells.isNotEmpty()) appendLine("${g.padEnd(6)} " + cells.joinToString("   "))
             }
@@ -243,24 +310,24 @@ class ReplayTest {
             appendLine("\n== Brier skill, $name (climatology of the same cases)")
             for (g in groups) {
                 val cells = listOf(1, 3, 5, 7).mapNotNull { lead ->
-                    val f = b.mean("wet$k|k|$g|$lead") ?: return@mapNotNull null
+                    val f = b.mean("${ns}wet$k|k|$g|$lead") ?: return@mapNotNull null
                     val clim = f * (1 - f)
                     val key = if (k == "1") "bs1" else "bsh"
-                    "L$lead %.3f->%.3f (n=%d, f=%.2f)".format(1 - b.mean("$key|A|$g|$lead")!! / clim, 1 - b.mean("$key|B|$g|$lead")!! / clim, b.n("wet$k|k|$g|$lead"), f)
+                    "L$lead %.3f->%.3f (n=%d, f=%.2f)".format(1 - b.mean("$ns$key|A|$g|$lead")!! / clim, 1 - b.mean("$ns$key|B|$g|$lead")!! / clim, b.n("${ns}wet$k|k|$g|$lead"), f)
                 }
                 if (cells.isNotEmpty()) appendLine("${g.padEnd(6)} " + cells.joinToString("   "))
             }
         }
         appendLine("\n== Reliability, wet day >= 1 mm: observed frequency in each 20% bin of the chance shown, L1 (cases)")
         for (g in groups) for (side in listOf("A", "B")) {
-            val r = (0..4).map { bin -> b.mean("rel1_bin$bin|$side|$g|1")?.let { "%.2f(%d)".format(it, b.n("rel1_bin$bin|$side|$g|1")) } ?: "-" }
+            val r = (0..4).map { bin -> b.mean("${ns}rel1_bin$bin|$side|$g|1")?.let { "%.2f(%d)".format(it, b.n("${ns}rel1_bin$bin|$side|$g|1")) } ?: "-" }
             if (r.any { it != "-" }) appendLine("$g $side  " + r.joinToString("  "))
         }
         appendLine("\n== Stations where B beats A on temperature MAE")
         for (g in groups) {
             val cells = (1..7).mapNotNull { lead ->
                 val pr = stations.filter { it.grp == g }.mapNotNull { s ->
-                    val x = b.mean("T_mae|A|@${s.id}|$lead"); val z = b.mean("T_mae|B|@${s.id}|$lead")
+                    val x = b.mean("${ns}T_mae|A|@${s.id}|$lead"); val z = b.mean("${ns}T_mae|B|@${s.id}|$lead")
                     if (x != null && z != null) x to z else null
                 }
                 if (pr.isEmpty()) null else "L$lead ${pr.count { it.second < it.first }}/${pr.size} worst %+.1f%%".format(pr.maxOf { (it.second / it.first - 1) * 100 })

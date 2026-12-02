@@ -828,6 +828,20 @@ data class RawLiveTelemetry(
     val past24hPoints: List<Past24hHourlyPoint> = emptyList(),
     val past24hSourceLabel: String? = null,
     val past24hIsStationObserved: Boolean = false,
+    /** Latest temperature error of each trusted station around (measured against the models at its own spot). */
+    val currentErrorSamples: List<CurrentErrorSample> = emptyList(),
+)
+
+/** One station's latest measurement and what the blended models said for that station at that time. */
+@Serializable
+data class CurrentErrorSample(
+    val stationId: String,
+    val lat: Double,
+    val lon: Double,
+    val elevationM: Double,
+    val measuredC: Double,
+    val modelledC: Double,
+    val observedAtEpochSec: Long,
 )
 
 @Immutable

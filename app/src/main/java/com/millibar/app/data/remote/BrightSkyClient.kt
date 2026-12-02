@@ -9,6 +9,9 @@ import com.millibar.app.domain.model.RawHourlyPoint
 import com.millibar.app.domain.model.RawModelForecast
 import com.millibar.app.domain.model.WeatherAlert
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -338,6 +341,20 @@ class BrightSkyClient(
         }
 
     companion object {
+        const val DWD_TEMPERATURE_STATIONS =
+            "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/10_minutes/air_temperature/now/zehn_now_tu_Beschreibung_Stationen.txt"
+
+        /**
+         * DWD's fixed-width list of temperature stations (parser ported from the dev app): id, name, latitude, longitude,
+         * height. [activeSince] is a yyyymmdd number; closed stations end before it.
+         */
+        fun parseTemperatureStations(text: String, activeSince: Int): List<List<Any>> = text.lineSequence().drop(2).mapNotNull { l ->
+            val p = l.trim().split(Regex("\\s+"))
+            if (p.size < 7 || (p[2].toIntOrNull() ?: 0) < activeSince) return@mapNotNull null
+            val name = l.substring(minOf(61, l.length)).trim().split(Regex("\\s{2,}")).first()
+            listOf(p[0], name, p[4].toDoubleOrNull() ?: return@mapNotNull null, p[5].toDoubleOrNull() ?: return@mapNotNull null, p[3].toDoubleOrNull() ?: return@mapNotNull null)
+        }.toList()
+
         /** DWD RADARCOMP RV 1x1 km composite covers Germany, Benelux, Switzerland, Austria & N. Alps. */
         fun supportsDwdRadarGrid(lat: Double, lon: Double): Boolean =
             lat in 46.0..55.5 && lon in 5.5..16.0
@@ -347,12 +364,16 @@ class BrightSkyClient(
      * Queries up to 3 active nearby DWD SYNOP stations within 30 km so the Now tab
      * can display spatial microclimate gradients across German cities and valleys.
      */
-    suspend fun fetchNearbySynopStations(lat: Double, lon: Double): List<LiveStationReading> =
+    /**
+     * The nearest DWD stations reporting now. The Now tab shows the 3 nearest within 30 km; pooling the stations' current
+     * errors (WeatherFusionEngine) asks for up to 12 within 60 km, as the dev app does, since it needs at least five.
+     */
+    suspend fun fetchNearbySynopStations(lat: Double, lon: Double, maxDistM: Int = 30_000, most: Int = 3): List<LiveStationReading> =
         withContext(Dispatchers.IO) {
             val sourcesUrl = "https://api.brightsky.dev/sources".toHttpUrl().newBuilder()
                 .addQueryParameter("lat", "%.4f".format(Locale.US, lat))
                 .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
-                .addQueryParameter("max_dist", "30000")
+                .addQueryParameter("max_dist", maxDistM.toString())
                 .build()
 
             val body = executeGet(sourcesUrl.toString()) ?: return@withContext emptyList()
@@ -372,18 +393,18 @@ class BrightSkyClient(
                     Triple(dwdId, sid, o)
                 }
                 .distinctBy { it.first }
-                .take(3)
+                .take(most)
 
-            activeSources.mapNotNull { (dwdId, sid, meta) ->
+            coroutineScope { activeSources.map { (dwdId, sid, meta) -> async { run fetch@{
                 val wUrl = "https://api.brightsky.dev/current_weather".toHttpUrl().newBuilder()
                     .addQueryParameter("source_id", sid.toString())
                     .build()
-                val wBody = executeGet(wUrl.toString()) ?: return@mapNotNull null
+                val wBody = executeGet(wUrl.toString()) ?: return@fetch null
                 val wObj = runCatching {
                     json.parseToJsonElement(wBody).jsonObject["weather"]?.jsonObject
-                }.getOrNull() ?: return@mapNotNull null
+                }.getOrNull() ?: return@fetch null
 
-                val temp = wObj["temperature"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val temp = wObj["temperature"]?.jsonPrimitive?.doubleOrNull ?: return@fetch null
                 val ts = parseEpochSec(wObj["timestamp"]?.jsonPrimitive?.contentOrNull) ?: nowSec
                 LiveStationReading(
                     id = "dwd_$dwdId",
@@ -405,6 +426,59 @@ class BrightSkyClient(
                         ?: wObj["wind_gust_speed_60"]?.jsonPrimitive?.doubleOrNull,
                     pressureMslHpa = wObj["pressure_msl"]?.jsonPrimitive?.doubleOrNull,
                 )
+            } } }.awaitAll().filterNotNull() }
+        }
+
+    /** A DWD station with a temperature sensor, from DWD's own list (Bright Sky's source list does not say what is measured). */
+    private data class DwdTemperatureStation(val id: String, val name: String, val lat: Double, val lon: Double, val heightM: Double)
+
+    @Volatile
+    private var temperatureStations: Pair<Long, List<DwdTemperatureStation>>? = null
+
+    private fun temperatureStations(nowSec: Long): List<DwdTemperatureStation> {
+        temperatureStations?.takeIf { nowSec - it.first < 7 * 86_400L }?.let { return it.second }
+        val req = Request.Builder().url(DWD_TEMPERATURE_STATIONS).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
+        val text = runCatching {
+            httpClient.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.bytes()?.toString(Charsets.ISO_8859_1) else null }
+        }.getOrNull() ?: return temperatureStations?.second.orEmpty()
+        val activeSince = LocalDate.ofInstant(Instant.ofEpochSecond(nowSec), ZoneOffset.UTC).minusDays(5).toString().replace("-", "").toInt()
+        val list = parseTemperatureStations(text, activeSince).map { DwdTemperatureStation(it[0] as String, it[1] as String, it[2] as Double, it[3] as Double, it[4] as Double) }
+        if (list.isNotEmpty()) temperatureStations = nowSec to list
+        return list
+    }
+
+    /**
+     * Up to [most] DWD temperature stations within [maxKm], nearest first, with their latest reading. For pooling the
+     * stations' current errors (the dev app asks for 16 within 60 km; at least five are needed).
+     */
+    suspend fun fetchTemperatureStationsNear(lat: Double, lon: Double, maxKm: Double = 60.0, most: Int = 12): List<LiveStationReading> =
+        withContext(Dispatchers.IO) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val near = temperatureStations(nowSec)
+                .map { it to com.millibar.app.domain.CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) }
+                .filter { it.second <= maxKm }
+                .sortedBy { it.second }
+                .take(most)
+            coroutineScope {
+                near.map { (st, km) ->
+                    async {
+                        val url = "https://api.brightsky.dev/current_weather".toHttpUrl().newBuilder().addQueryParameter("dwd_station_id", st.id).build()
+                        val w = executeGet(url.toString())?.let { body -> runCatching { json.parseToJsonElement(body).jsonObject["weather"]?.jsonObject }.getOrNull() }
+                        val temp = w?.get("temperature")?.jsonPrimitive?.doubleOrNull
+                        val ts = parseEpochSec(w?.get("timestamp")?.jsonPrimitive?.contentOrNull)
+                        if (temp == null || ts == null) null else LiveStationReading(
+                            id = "dwd_${st.id}",
+                            name = st.name,
+                            kind = LiveStationKind.DWD_SYNOP,
+                            lat = st.lat,
+                            lon = st.lon,
+                            elevationM = st.heightM,
+                            distanceKm = km,
+                            observedAtEpochSec = ts,
+                            temperatureC = temp,
+                        )
+                    }
+                }.awaitAll().filterNotNull()
             }
         }
 

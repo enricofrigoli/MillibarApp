@@ -161,6 +161,45 @@ class OpenMeteoClient(
         }
     }
 
+    /**
+     * Temperature of each model at each station's own position and height, for the stations' current errors
+     * (domain/engine/StationErrors). One request for all stations; the last few hours and the next two.
+     */
+    suspend fun fetchTemperatureAtStations(
+        stations: List<Triple<Double, Double, Double>>,
+        models: List<ModelId>,
+    ): List<Map<ModelId, Map<Long, Double>>> = withContext(Dispatchers.IO) {
+        if (stations.isEmpty() || models.isEmpty()) return@withContext emptyList()
+        val names = models.flatMap { it.openMeteoNames }.distinct()
+        val url = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
+            .addQueryParameter("latitude", stations.joinToString(",") { "%.4f".format(Locale.US, it.first) })
+            .addQueryParameter("longitude", stations.joinToString(",") { "%.4f".format(Locale.US, it.second) })
+            .addQueryParameter("elevation", stations.joinToString(",") { kotlin.math.round(it.third).toInt().toString() })
+            .addQueryParameter("hourly", "temperature_2m")
+            .addQueryParameter("models", names.joinToString(","))
+            .addQueryParameter("past_hours", "4")
+            .addQueryParameter("forecast_hours", "2")
+            .addQueryParameter("timeformat", "unixtime")
+            .addQueryParameter("timezone", "UTC")
+            .build()
+        val body = executeGet(url.toString()) ?: return@withContext emptyList()
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return@withContext emptyList()
+        val locations = (root as? JsonArray)?.map { it.jsonObject } ?: listOf(root.jsonObject)
+        if (locations.size != stations.size) return@withContext emptyList()
+        locations.map { loc ->
+            val hourly = loc["hourly"]?.jsonObject ?: return@map emptyMap()
+            val times = hourly["time"]?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull } ?: return@map emptyMap()
+            models.mapNotNull { m ->
+                val parts = m.openMeteoNames.mapNotNull { n ->
+                    readDoubleArray(hourly, if (names.size > 1) "temperature_2m_$n" else "temperature_2m")
+                }
+                if (parts.isEmpty()) return@mapNotNull null
+                val series = times.indices.mapNotNull { i -> parts.firstNotNullOfOrNull { it.getOrNull(i) }?.let { times[i] to it } }.toMap()
+                if (series.isEmpty()) null else m to series
+            }.toMap()
+        }
+    }
+
     companion object {
         /** AROME HD lacks clouds, pressure and radiation that plain AROME has; ICON global continues ICON-EU after 120 h. */
         fun mergeNames(parts: List<List<RawHourlyPoint>>): List<RawHourlyPoint> = Merge.points(parts)

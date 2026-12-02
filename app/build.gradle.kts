@@ -82,6 +82,7 @@ android {
             it.systemProperty("replay", replay)
             it.systemProperty("replayGroups", project.findProperty("replayGroups")?.toString().orEmpty())
             it.systemProperty("replayWind", project.findProperty("replayWind")?.toString().orEmpty())
+            it.systemProperty("replayLearn", project.hasProperty("replayLearn").toString())
             // Tests against the real services (a few requests): ./gradlew testDebugUnitTest -Plive
             it.systemProperty("live", project.hasProperty("live").toString())
             if (replay.isNotBlank()) it.maxHeapSize = "6g"

@@ -41,6 +41,8 @@ import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.model.ApiKeyTestResult
 import com.millibar.app.domain.model.ArpaStationInfo
 import com.millibar.app.domain.model.CurrentObservation
+import com.millibar.app.domain.engine.Anchoring
+import com.millibar.app.domain.engine.StationErrors
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.GroundTruthSourceType
 import com.millibar.app.domain.model.LiveStationKind
@@ -329,6 +331,7 @@ class WeatherRepository(
             liveLapseRateCPer100m = liveLapseEstimate?.rateCPer100m,
             applyCalibration = applyCalibration,
             activeGroundTruthLabel = describeGroundTruth(location),
+            currentSamples = StationErrors.toEngine(liveTelemetry?.currentErrorSamples.orEmpty()),
         )
 
         val cityZone = runCatching { ZoneId.of(baseFused.timezoneId) }.getOrDefault(ZoneOffset.UTC)
@@ -437,6 +440,13 @@ class WeatherRepository(
                 .getOrDefault(emptyList())
             else emptyList()
         }
+        // More DWD stations, out to 60 km, only for pooling the stations' current errors (not shown in the Now tab).
+        val dwdPoolDef = async {
+            if (isGermany) runCatching {
+                brightSky.fetchTemperatureStationsNear(location.lat, location.lon, StationErrors.POOL_KM, StationErrors.MOST)
+            }.getOrDefault(emptyList())
+            else emptyList()
+        }
         val arpaDef = async {
             if (isItaly) runCatching {
                 italianArpa.fetchLiveNearbyReadings(location.lat, location.lon, location.arpaStation)
@@ -519,14 +529,22 @@ class WeatherRepository(
             }
         }
 
-        val rawStations = buildList {
+        val fetchedStations = buildList {
             addAll(dwdDef.await())
             addAll(arpaDef.await())
             addAll(alpineDef.await())
             addAll(metarDef.await())
             streetDef.await()?.let { add(it) }
-        }.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
+        }
+        val rawStations = fetchedStations.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
         val stations = deduplicateColocatedStations(rawStations)
+
+        // Current errors of the stations around, each against the models at its own spot (dev app Phase 0, 6c).
+        val poolCandidates = StationErrors.candidates(fetchedStations + dwdPoolDef.await(), nowSec)
+        val currentErrorSamples = if (poolCandidates.size < Anchoring.MINIMUM_STATIONS) emptyList() else runCatching {
+            val temps = openMeteo.fetchTemperatureAtStations(poolCandidates.map { Triple(it.lat, it.lon, it.elevationM!!) }, StationErrors.models)
+            poolCandidates.zip(temps).mapNotNull { (st, perModel) -> StationErrors.sample(st, perModel) }
+        }.getOrDefault(emptyList())
 
         val satRad = satRadDef.await()
         val offAq = officialAqDef.await()?.takeIf {
@@ -564,6 +582,7 @@ class WeatherRepository(
             past24hPoints = mergedPast24h,
             past24hSourceLabel = past24hSource,
             past24hIsStationObserved = past24hObserved,
+            currentErrorSamples = currentErrorSamples,
         )
         db.liveTelemetryCacheDao().upsert(
             CachedLiveTelemetryEntity(

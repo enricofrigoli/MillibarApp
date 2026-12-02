@@ -1,7 +1,9 @@
 package com.millibar.app.domain
 
+import com.millibar.app.domain.engine.CurrentAdjustment
 import com.millibar.app.domain.engine.Merge
 import com.millibar.app.domain.engine.ModelKnowledge
+import com.millibar.app.domain.engine.Site
 import com.millibar.app.domain.engine.SpreadModel
 import com.millibar.app.domain.engine.Statistics
 import com.millibar.app.domain.i18n.tr
@@ -74,7 +76,9 @@ object WeatherFusionEngine {
 
     /**
      * One distinct forecast in the blend. Near twins are one member: ICON-CH1 while it runs, then ICON-CH2, weighted with
-     * CH2's figures. DWD MOSMIX is DWD's statistical correction of ICON and IFS, not a separate forecast, and has no archive
+     * CH2's figures. CH1 first because it was the better of the two: 30 daily runs (24 Oct - 22 Nov 2026) at 35 stations in
+     * Switzerland, Austria, Lombardy and southern Germany, temperature error -2.5% (6-17 h) and -5.5% (18-33 h), dew point
+     * -7% and -4%, Lombardy's valleys -6% and -12%. DWD MOSMIX is DWD's statistical correction of ICON and IFS, not a separate forecast, and has no archive
      * to weigh it by: it stays a scored baseline outside the blend. Google Weather stays a benchmark.
      */
     private class Member(val ids: List<ModelId>, val byHour: Map<Long, RawHourlyPoint>) {
@@ -121,10 +125,13 @@ object WeatherFusionEngine {
         applyCalibration: Boolean = true,
         activeGroundTruthLabel: String = "Open-Meteo Analysis",
         knowledge: ModelKnowledge = Statistics.shipped,
+        /** Latest errors of the stations around (each against the models at its own spot): they shift now and the next 12 h. */
+        currentSamples: List<CurrentAdjustment.Sample> = emptyList(),
     ): FusedForecastBundle {
         val effectiveLapseRate = liveLapseRateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
-        // Local station learning is what "apply calibration" switches; the shipped figures always apply.
+        // "Apply calibration" (Models tab) switches the local station corrections; the shipped figures always apply.
         val k: ModelKnowledge = if (applyCalibration) knowledge else Statistics.shipped
+        val samples = if (applyCalibration) currentSamples else emptyList()
         val displayModels = rawModels.filter { !it.modelId.isBenchmarkOnly }
         val fusionModels = displayModels.filter { it.modelId != ModelId.DWD_MOSMIX }
         val modelElevationMap: Map<ModelId, Double?> = displayModels.associate { it.modelId to it.stationElevationM }
@@ -134,6 +141,7 @@ object WeatherFusionEngine {
         val cityZone: ZoneId = runCatching { ZoneId.of(resolvedZoneIdStr) }.getOrDefault(ZoneOffset.UTC)
 
         val members = members(fusionModels)
+        val place = Site("place", location.lat, location.lon, location.elevationM)
         val displayIndex: Map<ModelId, Map<Long, RawHourlyPoint>> = displayModels.associate { m -> m.modelId to m.points.associateBy { it.epochHour } }
 
         // Fuse past 24h (for full local-day Today High/Low & rain sum) + future forecast hours;
@@ -175,7 +183,18 @@ object WeatherFusionEngine {
             val temps = here.mapNotNull { (m, p) -> p.temperature2m?.let { m to it } }
             if (temps.isEmpty()) return@mapNotNull null
             val tw = weightsFor(k, WeatherVariable.TEMPERATURE, temps.map { it.first }, leadDays, ::taper)
-            val mergedTemp = temps.sumOf { (m, x) -> tw.getValue(m) * (x - correction(k, WeatherVariable.TEMPERATURE, m, leadDays, hour)) }
+            val lasting = temps.sumOf { (m, _) -> tw.getValue(m) * correction(k, WeatherVariable.TEMPERATURE, m, leadDays, hour) }
+            var mergedTemp = temps.sumOf { (m, x) -> tw.getValue(m) * x } - lasting
+            // Current errors of at least five stations around shift now and the next 12 hours, faded by their age (dev app
+            // Phase 0, 6c: error -26%, -17% and -8% in three areas). They contain the lasting bias too, so the share of the
+            // lasting correction they stand for is taken back.
+            var currentShift = 0.0
+            if (samples.isNotEmpty() && hour >= nowEpochSec - 1800L && leadDays <= 0.5) {
+                val at = max(hour, nowEpochSec)
+                val r = CurrentAdjustment.shift(place, samples, at)
+                if (r.stations > 0) currentShift = r.shift + lasting * CurrentAdjustment.share((at - nowEpochSec) / 3600.0)
+            }
+            mergedTemp += currentShift
             val tv = temps.map { it.second }
             val rawP10 = quantile(tv, 0.10)
             val rawP90 = quantile(tv, 0.90)
@@ -184,8 +203,8 @@ object WeatherFusionEngine {
             val sd = SpreadModel.spread(tv.toDoubleArray())
             val sm = if (sd != null && leadDays >= -0.5) k.spread(WeatherVariable.TEMPERATURE, location.lat, location.lon, leadDays) else null
             val half = if (sd != null && sm != null) sm.eightOfTen(sd) else null
-            val tempP10 = if (half != null) mergedTemp - half else min(mergedTemp, rawP10)
-            val tempP90 = if (half != null) mergedTemp + half else max(mergedTemp, rawP90)
+            val tempP10 = if (half != null) mergedTemp - half else min(mergedTemp, rawP10 + currentShift)
+            val tempP90 = if (half != null) mergedTemp + half else max(mergedTemp, rawP90 + currentShift)
 
             // --- 2. DEW POINT -> THERMODYNAMICALLY CONSISTENT RH ---
             val dews = here.mapNotNull { (m, p) ->
