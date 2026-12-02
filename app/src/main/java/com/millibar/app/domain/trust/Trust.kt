@@ -18,8 +18,12 @@ import kotlin.math.sin
 
 enum class TrustLevel { GOOD, SUSPECT, NOT_VERIFIABLE }
 
-/** [NOW]: the current reading alone is a gross error against the neighbours (StationErrors.grossErrors); needs no history. */
-enum class TrustCheck { STUCK, NEIGHBOURS, STEP, OVERHEATING, CLOCK, RAIN_TOTAL, NOW }
+/**
+ * [CLOCK]: radiation against the sun's height, which only a wrong clock can shift. [SHIFT]: the whole daily temperature
+ * curve shifted against the neighbours (likely a wrong clock; Millibar names what it measured). [NOW]: the current reading
+ * alone is a gross error against the neighbours (StationErrors.grossErrors); needs no history.
+ */
+enum class TrustCheck { STUCK, NEIGHBOURS, STEP, OVERHEATING, CLOCK, RAIN_TOTAL, NOW, SHIFT }
 
 enum class Outcome { PASSED, FAILED, NOT_POSSIBLE }
 
@@ -46,6 +50,8 @@ class TrustBook(private val ratings: Map<String, Map<TrustVariable, Rating>> = e
     fun level(key: String, v: TrustVariable): TrustLevel = get(key, v)?.level ?: TrustLevel.NOT_VERIFIABLE
     fun suspect(key: String, v: TrustVariable) = level(key, v) == TrustLevel.SUSPECT
     val size: Int get() = ratings.size
+    /** Keys of the stations held under suspicion for [v]. */
+    fun suspects(v: TrustVariable = TrustVariable.TEMPERATURE): Set<String> = ratings.filterValues { it[v]?.level == TrustLevel.SUSPECT }.keys
 
     /** Adds a failure seen in the current readings (a gross error against the neighbours). It does not need a history. */
     fun with(failures: Map<String, Evidence>): TrustBook = if (failures.isEmpty()) this else TrustBook(ratings + failures.map { (key, e) ->

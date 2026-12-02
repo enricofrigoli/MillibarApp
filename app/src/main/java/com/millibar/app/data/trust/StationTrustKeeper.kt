@@ -53,6 +53,42 @@ class StationTrustKeeper(
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private val collecting = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
+    private fun unmetered() = runCatching { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered.not() }.getOrDefault(false)
+
+    /**
+     * Megabytes a first filling would take now, when the phone is on mobile data and a network that serves two months of
+     * history covers the place but has not been filled yet (on Wi-Fi it happens by itself). Measured on 2 Dec 2026: 16 DWD
+     * stations about 10 MB, GeoSphere around Innsbruck about 4 MB. MeteoHub (nine days) and MeteoSwiss (today) are not
+     * offered: their stations need a month of the app's own collecting anyway.
+     */
+    fun historyOfferMb(locationId: Long, lat: Double, lon: Double): Int? {
+        if (unmetered() || locationId in collecting) return null
+        val marks = loadMarks(locationId)
+        val mb = sources.filter { it.covers(lat, lon) && it.id in FIRST_FILL_MB }.filter { s -> marks[s.id].let { it == null || it.gapFrom != null } }
+            .sumOf { FIRST_FILL_MB.getValue(it.id) }
+        return mb.takeIf { it > 0 }
+    }
+
+    /** The first filling now, also on mobile data (the user asked for it). Returns when it is done. */
+    suspend fun fillNow(locationId: Long, lat: Double, lon: Double) {
+        if (!collecting.add(locationId)) return
+        try {
+            withContext(Dispatchers.IO) {
+                val now = System.currentTimeMillis() / 1000L
+                val r = Collector(sources, archive) { Instant.ofEpochSecond(now) }.run(lat, lon, loadMarks(locationId), far = true)
+                saveMarks(locationId, r.marks)
+                saveStations(locationId, (r.stations + loadStations(locationId)).distinctBy { it.key })
+                prefs.edit().putLong("ran_$locationId", now).apply()
+                synchronized(books) { books.remove(locationId) }
+            }
+        } finally {
+            collecting.remove(locationId)
+        }
+    }
+
+    /** Stations the last rating of this place held under suspicion (no network, no new rating). */
+    fun suspects(locationId: Long): Set<String> = synchronized(books) { books[locationId]?.second?.suspects() }.orEmpty()
+
     @Serializable
     private data class StoredMark(val source: String, val until: Long, val gapFrom: Long? = null)
 
@@ -64,7 +100,7 @@ class StationTrustKeeper(
             // What this refresh fetched, on its full hour.
             archive.put(official.mapNotNull { r -> StationArchive.hourOf(r.observedAtEpochSec)?.let { h -> r.id to mapOf(TrustVariable.TEMPERATURE to mapOf(h to r.temperatureC!!)) } }.toMap())
 
-            val unmetered = runCatching { (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).isActiveNetworkMetered.not() }.getOrDefault(false)
+            val unmetered = unmetered()
             if (nowSec - prefs.getLong("ran_$locationId", 0L) >= (if (unmetered) 3600L else 6 * 3600L) && collecting.add(locationId)) {
                 scope.launch {
                     try {
@@ -130,6 +166,9 @@ class StationTrustKeeper(
     companion object {
         /** The checks look 60 days back; a little more is kept. */
         const val KEEP_DAYS = 70L
+        /** Rough size of a first filling per network (measured 2 Dec 2026), for the offer on mobile data. */
+        private val FIRST_FILL_MB = mapOf("dwd" to 10, "geosphere" to 4)
+
         /** Stations are compared out to this distance from each other, so the place collects them that far out. */
         const val RADIUS_KM = TrustService.NEIGHBOUR_METRES / 1000.0
 

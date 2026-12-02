@@ -223,6 +223,8 @@ object NowTelemetryEngine {
             valleyInversionActive = lapseEstimate?.isInversion == true,
             lapseRatePairLabel = lapseEstimate?.pairLabel,
             referenceStationElevDeltaM = refElevDeltaM,
+            dpcRadar = liveTelemetry?.dpcRadar,
+            stationHistoryOfferMb = liveTelemetry?.stationHistoryOfferMb,
         )
     }
 

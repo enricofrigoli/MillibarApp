@@ -23,6 +23,7 @@ app/src/main/java/com/millibar/app/
 │   ├── remote/
 │   │   ├── OpenMeteoClient.kt       # Multi-model NWP (twin names merged per model), minutely_15, previous runs, model temperature at pooled stations, CAMS AQ, Meteosat solar, DEM horizon, geocoding
 │   │   ├── BrightSkyClient.kt       # DWD SYNOP current/past, DWD temperature-station list (pooling), MOSMIX, DWD alerts, 1 km 5-min radar nowcast
+│   │   ├── DpcRadarClient.kt        # Italian Civil Protection radar (Radar-DPC SRI): last hour at a place from GeoTIFF byte ranges (display only)
 │   │   ├── MeteoHubClient.kt        # Agenzia ItaliaMeteo MeteoHub civil-protection stations (CC-BY), latest temperature for pooling; heights from a shipped list
 │   │   ├── ItalianArpaClient.kt     # 5 Italian regional APIs (Lombardia, Alto Adige, Trentino, Meteo 3R, XXE-hardened Veneto SAX stream)
 │   │   ├── AlpineStationsClient.kt  # MeteoSwiss SwissMetNet (live + 72h recent CSV) & GeoSphere Austria TAWES (live + 72h historical)

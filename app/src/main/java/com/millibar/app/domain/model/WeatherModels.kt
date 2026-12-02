@@ -838,6 +838,27 @@ data class RawLiveTelemetry(
     val past24hIsStationObserved: Boolean = false,
     /** Latest temperature error of each trusted station around (measured against the models at its own spot). */
     val currentErrorSamples: List<CurrentErrorSample> = emptyList(),
+    /** Italy: the Civil Protection radar's last hour at the place (display only, not used in any forecast). */
+    val dpcRadar: DpcRadarSummary? = null,
+    /** Megabytes the stations' first history download would take now on mobile data; null when nothing is waiting. */
+    val stationHistoryOfferMb: Int? = null,
+)
+
+/** One picture of the Italian radar at the place: [rateMmH] the mean of the 3 x 3 km around it, [nearMaxMmH] the most within about 3 km. */
+@Immutable
+@Serializable
+data class DpcRadarStep(val epochSec: Long, val rateMmH: Double, val nearMaxMmH: Double)
+
+/** The last hour of the Italian Civil Protection radar (Radar-DPC SRI) at a place, measured only. */
+@Immutable
+@Serializable
+data class DpcRadarSummary(
+    val pictureEpochSec: Long,
+    val steps: List<DpcRadarStep>,
+    /** The closest rain within [reachKm] on the newest picture, and its direction (degrees from north); null when none. */
+    val nearestKm: Double?,
+    val nearestBearingDeg: Double?,
+    val reachKm: Int,
 )
 
 /** One station's latest measurement and what the blended models said for that station at that time. */
@@ -923,6 +944,8 @@ data class NowSituationalSummary(
     val valleyInversionActive: Boolean = false,
     val lapseRatePairLabel: String? = null,
     val referenceStationElevDeltaM: Double? = null,
+    val dpcRadar: DpcRadarSummary? = null,
+    val stationHistoryOfferMb: Int? = null,
 )
 
 @Immutable

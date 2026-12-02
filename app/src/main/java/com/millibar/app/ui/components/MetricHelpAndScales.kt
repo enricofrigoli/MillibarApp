@@ -247,6 +247,16 @@ object MetricHelpCatalog {
                 tr("Germany, Northern Italy, Switzerland & Austria (≤ 40 km station): Real hourly ground-station observations (DWD SYNOP, Italian ARPA, MeteoSwiss, GeoSphere AT), elevation-adjusted when altitude differs by > 20 m.", "Echte stündliche Stationsmesswerte im 40-km-Umkreis (DWD SYNOP, ARPA Italien, MeteoSchweiz, GeoSphere AT), höhenkorrigiert ab > 20 m Differenz.", "Osservazioni orarie reali da stazioni entro 40 km (ARPA regionali, DWD SYNOP, MeteoSvizzera, GeoSphere AT), corrette per quota oltre 20 m di dislivello."),
                 tr("Solar Radiation & gap-fill: Uses real station sensors when equipped, seamlessly filled by EUMETSAT Meteosat satellite radiation (W/m²) and Open-Meteo analysis.", "Strahlung & Lückenfüllung: Echte Stationssensoren ergänzt durch EUMETSAT-Meteosat-Satellitenstrahlung (W/m²).", "Radiazione solare: sensori al suolo integrati con radiazione satellitare EUMETSAT Meteosat (W/m²)."),
                 tr("Wind & Gusts: Solid line shows 10-minute sustained wind speed; dashed amber line shows peak hourly gusts.", "Wind & Böen: Durchgezogen = Mittelwind; gestrichelt = Spitzenböen.", "Vento e raffiche: linea continua = vento medio; tratteggiata ambra = raffica massima."),
+                tr(
+                    "Where the line ends: some networks publish late (ARPA Lombardia up to about three hours), so the station's line stops at its last report, which can be before \"Now\". It is then not real-time, and it can differ from the current temperature on the Forecast tab, which is Millibar's forecast for this hour.",
+                    "Wo die Linie endet: Manche Messnetze veröffentlichen verspätet (ARPA Lombardia bis zu etwa drei Stunden). Die Linie der Station endet dann bei ihrer letzten Meldung, die vor \"Jetzt\" liegen kann. Sie ist dann nicht aktuell und kann von der aktuellen Temperatur im Prognose-Tab abweichen, die Millibars Prognose für diese Stunde ist.",
+                    "Dove finisce la linea: alcune reti pubblicano in ritardo (ARPA Lombardia fino a circa tre ore), quindi la linea della stazione si ferma all'ultimo dato, che può essere prima di \"Ora\". Non è quindi in tempo reale e può differire dalla temperatura attuale della scheda Previsione, che è la previsione di Millibar per quest'ora.",
+                ),
+                tr(
+                    "A station is not your city: it can be up to 40 km away and at another height. Millibar moves its temperature to your city's height (with the change with height measured right now, or 0.65°C per 100 m), but a slope, a valley floor or a town can still make it warmer or colder than where you are. The station's name and distance are shown under the chart.",
+                    "Eine Station ist nicht dein Ort: Sie kann bis zu 40 km entfernt und auf anderer Höhe liegen. Millibar rechnet ihre Temperatur auf die Höhe deines Ortes um (mit der gerade gemessenen Änderung mit der Höhe, sonst 0,65°C pro 100 m), aber Hang, Talboden oder Stadt können sie trotzdem wärmer oder kälter machen als bei dir. Name und Entfernung der Station stehen unter dem Diagramm.",
+                    "Una stazione non è la tua località: può trovarsi fino a 40 km di distanza e a un'altra quota. Millibar riporta la sua temperatura alla quota della tua località (con la variazione con la quota misurata ora, altrimenti 0,65°C ogni 100 m), ma un pendio, un fondovalle o un centro abitato possono renderla comunque più calda o più fredda. Nome e distanza della stazione sono indicati sotto il grafico.",
+                ),
             ),
         )
 
@@ -396,6 +406,21 @@ object MetricHelpCatalog {
             scaleGuide = listOf(
                 tr("Narrow ribbon: High physical predictability — all models agree.", "Schmales Band: Hohe Vorhersagbarkeit — alle Modelle stimmen überein.", "Fascia stretta: alta prevedibilità fisica — tutti i modelli concordano."),
                 tr("Wide ribbon or 'Fog/stratus uncertain': Some models trap cold fog in the valley while others mix out into sunshine.", "Breites Band oder 'Nebel/Hochnebel unsicher': Einige Modelle behalten Kaltluftnebel im Tal, andere rechnen Auflösung zu Sonne.", "Fascia ampia o 'Nebbia/strati incerti': alcuni modelli mantengono nebbia fredda in valle mentre altri vedono schiarite soleggiate."),
+            ),
+        )
+
+    val DPC_RADAR: MetricHelpTopic
+        get() = MetricHelpTopic(
+            title = tr("Rain Radar (Italy)", "Regenradar (Italien)", "Radar pioggia (Italia)"),
+            summary = tr(
+                "Rain measured by the national radar network of the Italian Civil Protection Department, one bar for every ten minutes of the last hour. It contains no forecast and does not change Millibar's forecast: it only shows where it is raining now, and the newest picture is usually 10 to 15 minutes old.",
+                "Regen, gemessen vom nationalen Radarnetz des italienischen Zivilschutzes, ein Balken für je zehn Minuten der letzten Stunde. Es enthält keine Vorhersage und ändert Millibars Prognose nicht: Es zeigt nur, wo es gerade regnet, und das neueste Bild ist meist 10 bis 15 Minuten alt.",
+                "Pioggia misurata dalla rete radar nazionale del Dipartimento della Protezione Civile, una barra ogni dieci minuti dell'ultima ora. Non contiene previsioni e non modifica la previsione di Millibar: mostra solo dove piove ora, e l'immagine più recente ha di solito 10–15 minuti.",
+            ),
+            scaleGuide = listOf(
+                tr("Radars measure some way above the ground. Behind mountains and far from a radar, rain can be missed or look weaker, and snow is shown as if it were rain.", "Radare messen ein Stück über dem Boden. Hinter Bergen und weit weg von einem Radar kann Regen fehlen oder schwächer erscheinen, und Schnee wird wie Regen gezeigt.", "I radar misurano a una certa quota dal suolo. Dietro le montagne e lontano da un radar la pioggia può mancare o sembrare più debole, e la neve appare come pioggia."),
+                tr("Bars: mean rain rate of the 3 x 3 km around you, in mm/h (blue < 1, green 1–4, amber > 4).", "Balken: mittlere Regenrate der 3 x 3 km um dich, in mm/h (blau < 1, grün 1–4, gelb > 4).", "Barre: intensità media dei 3 x 3 km intorno a te, in mm/h (blu < 1, verde 1–4, ambra > 4)."),
+                tr("Source: Radar-DPC (SRI), Dipartimento della Protezione Civile, CC BY-SA 4.0.", "Quelle: Radar-DPC (SRI), Dipartimento della Protezione Civile, CC BY-SA 4.0.", "Fonte: Radar-DPC (SRI), Dipartimento della Protezione Civile, CC BY-SA 4.0."),
             ),
         )
 

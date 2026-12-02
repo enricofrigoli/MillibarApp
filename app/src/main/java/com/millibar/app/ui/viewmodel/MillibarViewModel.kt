@@ -62,6 +62,8 @@ data class MillibarUiState(
     val applyCalibration: Boolean = true,
     val pendingSnapshotsCount: Int = 0,
     val isVerifying: Boolean = false,
+    /** The stations' first history download, started from the Now tab, is running. */
+    val stationHistoryDownloading: Boolean = false,
     val verificationBanner: String? = null,
     val activeLangCode: LangCode = I18n.activeLang,
     // GitHub App Update Checker
@@ -561,6 +563,19 @@ class MillibarViewModel(
         val id = _uiState.value.selectedLocationId ?: return
         _uiState.update { it.copy(applyCalibration = enabled) }
         loadForecast(id, forceRefresh = false)
+    }
+
+    /** The stations' first history download now, on mobile data too (the Now tab's button), then a fresh station refresh. */
+    fun downloadStationHistory() {
+        val id = _uiState.value.selectedLocationId ?: return
+        val loc = currentLocation() ?: return
+        if (_uiState.value.stationHistoryDownloading) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(stationHistoryDownloading = true) }
+            runCatching { repository.fillStationHistoryNow(loc) }
+            _uiState.update { it.copy(stationHistoryDownloading = false) }
+            loadForecast(id, forceRefresh = true)
+        }
     }
 
     fun runVerificationNow() {

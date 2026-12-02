@@ -110,6 +110,8 @@ class WeatherRepository(
     private val meteoHub: MeteoHubClient? = null,
     /** The on-device station archive and checks (domain/trust). Null in tests: no station is held under suspicion. */
     private val stationTrust: com.millibar.app.data.trust.StationTrustKeeper? = null,
+    /** Italy: the Civil Protection radar's last hour, shown in the Now tab only. */
+    private val dpcRadar: com.millibar.app.data.remote.DpcRadarClient? = null,
 ) {
     private val cacheTtlSec = 25 * 60L // 25 minutes for NWP forecast grids
     private val liveTelemetryTtlSec = 15 * 60L // 15 minutes for live stations & street AQ
@@ -194,6 +196,11 @@ class WeatherRepository(
 
     suspend fun addLocation(loc: SavedLocation): Long =
         db.locationDao().insert(SavedLocationEntity.fromDomain(loc, json))
+
+    /** The stations' first history download now, also on mobile data (the "Download" button in the Now tab). */
+    suspend fun fillStationHistoryNow(location: SavedLocation) {
+        stationTrust?.fillNow(location.id, location.lat, location.lon)
+    }
 
     suspend fun deleteLocation(locationId: Long) {
         db.locationDao().deleteById(locationId)
@@ -518,6 +525,9 @@ class WeatherRepository(
                 null
             }
         }
+        val dpcDef = async {
+            if (isItaly && dpcRadar != null) runCatching { dpcRadar.fetchLastHour(location.lat, location.lon, nowSec) }.getOrNull() else null
+        }
         val past24hOmDef = async {
             runCatching { openMeteo.fetchPast24hAnalysis(location.lat, location.lon, location.elevationM) }
                 .getOrDefault(emptyList())
@@ -529,16 +539,18 @@ class WeatherRepository(
                 null
             }
         }
+        // Stations the last rating held under suspicion are not the past-24h station (this refresh's rating comes later).
+        val knownSuspects = stationTrust?.suspects(location.id).orEmpty()
         val past24hArpaDef = async {
             if (isItaly) {
-                runCatching { fetchPast24hItalianArpaHistory(location) }.getOrNull()
+                runCatching { fetchPast24hItalianArpaHistory(location, knownSuspects) }.getOrNull()
             } else {
                 null
             }
         }
         val past24hAlpineDef = async {
             if (!isGermany && !isItaly) {
-                runCatching { fetchPast24hAlpineHistory(location) }.getOrNull()
+                runCatching { fetchPast24hAlpineHistory(location, knownSuspects) }.getOrNull()
             } else {
                 null
             }
@@ -576,7 +588,12 @@ class WeatherRepository(
         val liveRadar = dwdRadarDef.await()
         val rainbowOutcome = rainbowDef.await()
         val past24hOm = past24hOmDef.await()
-        val past24hStation = past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await()
+        // A station this refresh's rating holds under suspicion is not shown as the past 24 hours either (the label names it:
+        // "DWD SYNOP · Name (…)", "MeteoSwiss: Name", "GeoSphere AT: Name", "<network> · Name (…)"); the model analysis stands in.
+        val past24hStation = (past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await())?.takeIf { (label, _, _) ->
+            val l = label.orEmpty()
+            poolInput.none { st -> st.heldSuspectBy(trust) && st.name.substringBefore(" (").let { n -> n.isNotBlank() && (l.contains(" · $n (") || l.endsWith(": $n")) } }
+        }
         val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations.filter { !it.suspect }, nowSec)?.rateCPer100m
 
         val (mergedPast24h, past24hSource, past24hObserved) = mergePast24hHistory(
@@ -606,6 +623,8 @@ class WeatherRepository(
             past24hSourceLabel = past24hSource,
             past24hIsStationObserved = past24hObserved,
             currentErrorSamples = currentErrorSamples,
+            dpcRadar = dpcDef.await(),
+            stationHistoryOfferMb = stationTrust?.historyOfferMb(location.id, location.lat, location.lon),
         )
         db.liveTelemetryCacheDao().upsert(
             CachedLiveTelemetryEntity(
@@ -621,6 +640,9 @@ class WeatherRepository(
      * Merges co-located AIRPORT_METAR observations (within 5 km and 50 m) onto the primary national
      * weather station (DWD SYNOP, MeteoSwiss, GeoSphere AT, Italian ARPA) so airports never appear twice.
      */
+    private fun LiveStationReading.heldSuspectBy(book: com.millibar.app.domain.trust.TrustBook) =
+        book.suspect(id, com.millibar.app.domain.trust.TrustVariable.TEMPERATURE)
+
     private fun deduplicateColocatedStations(stations: List<LiveStationReading>): List<LiveStationReading> {
         val primaries = stations.filter { it.kind != LiveStationKind.AIRPORT_METAR }
         val metars = stations.filter { it.kind == LiveStationKind.AIRPORT_METAR }
@@ -648,11 +670,13 @@ class WeatherRepository(
 
     private suspend fun fetchPast24hAlpineHistory(
         location: SavedLocation,
+        exclude: Set<String> = emptySet(),
     ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
         val (label, elevM, rawObs) = alpineStations.fetchHistoricalGroundTruth(
             lat = location.lat,
             lon = location.lon,
             targetElevationM = location.elevationM,
+            exclude = exclude,
         ) ?: return null
         if (rawObs.size < 6) return null
         val points = rawObs.map { pt ->
@@ -678,6 +702,7 @@ class WeatherRepository(
      */
     private suspend fun fetchPast24hItalianArpaHistory(
         location: SavedLocation,
+        exclude: Set<String> = emptySet(),
     ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
         val pinned = location.arpaStation?.let { st ->
             val d = CalibrationEngine.haversineKm(location.lat, location.lon, st.lat, st.lon)
@@ -687,7 +712,7 @@ class WeatherRepository(
             lat = location.lat,
             lon = location.lon,
             maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
-        ).minByOrNull {
+        ).filter { italianArpa.readingIdOf(it) !in exclude }.minByOrNull {
             CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM)
         } ?: return null
 
@@ -733,13 +758,16 @@ class WeatherRepository(
         if (allHours.isEmpty()) return Triple(emptyList(), null, false)
 
         val useStation = stationByHour.size >= 8
+        // The station's line ends at its last report: hours after it are not filled with a model, which would look like a
+        // measurement at "now" (ARPA Lombardia publishes up to about three hours late).
+        val lastStationHour = if (useStation) stationByHour.keys.max() else null
         val stElev = stationTriple?.second
         val adjustElev = useStation && stElev != null && abs(stElev - location.elevationM) > 20.0
         val effectiveLapse = liveLapseRateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
 
         val merged = allHours.map { h ->
             val d = if (useStation) stationByHour[h] else null
-            val o = omByHour[h]
+            val o = if (lastStationHour != null && h > lastStationHour) null else omByHour[h]
             val sat = satByHour[h]
             val dTemp = d?.tempC?.let { t ->
                 if (adjustElev) {

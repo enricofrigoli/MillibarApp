@@ -84,6 +84,7 @@ class MillibarApp : Application() {
                 if (enabled) CalibrationWorker.schedule(this) else CalibrationWorker.cancel(this)
             },
             meteoHub = meteoHub,
+            dpcRadar = com.millibar.app.data.remote.DpcRadarClient(httpClient, json),
             stationTrust = StationTrustKeeper(
                 this,
                 database.stationHourDao(),

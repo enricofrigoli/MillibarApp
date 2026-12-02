@@ -53,7 +53,7 @@ class TrustServiceTest {
     @Test fun aSuddenErrorOfFiveDegreesIsFoundTheSameDay() = assertTrue(TrustCheck.NEIGHBOURS in failed(archive { i, t, x -> if (i == 0 && t > now - Duration.ofHours(25)) x + 5 else x }).second)
     @Test fun aNewConstantOffsetOfTwoDegreesIsFoundAsAStep() = assertTrue(TrustCheck.STEP in failed(archive { i, t, x -> if (i == 0 && t > now - Duration.ofDays(14)) x + 2 else x }).second)
     @Test fun aConstantOwnDifferenceIsNoFault() = assertEquals(TrustLevel.GOOD, failed(archive { i, _, x -> if (i == 0) x - 1.5 else x }).first)
-    @Test fun aClockTwoHoursLateIsFoundByTheNeighbours() = assertTrue(TrustCheck.CLOCK in failed(archive { i, t, _ -> if (i == 0) weather(t - Duration.ofHours(2), 0) else weather(t, i) }).second)
+    @Test fun aClockTwoHoursLateIsFoundByTheNeighbours() = assertTrue(TrustCheck.SHIFT in failed(archive { i, t, _ -> if (i == 0) weather(t - Duration.ofHours(2), 0) else weather(t, i) }).second)
     @Test fun fourNeighboursAreNotEnough() = assertEquals(TrustLevel.NOT_VERIFIABLE, TrustService.rate(stations.take(5), archive(), now).level(stations[0].key, TrustVariable.TEMPERATURE))
 
     @Test fun neighboursAtAnotherHeightDoNotCount() {

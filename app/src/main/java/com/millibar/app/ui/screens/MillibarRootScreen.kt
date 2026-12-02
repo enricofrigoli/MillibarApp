@@ -295,6 +295,8 @@ fun MillibarRootScreen(
                                     radarMetadata = state.radarMapMetadata,
                                     radarMapClient = viewModel.radarMapClient,
                                     onExpandRadar = { viewModel.setFullScreenRadarVisible(true) },
+                                    stationHistoryDownloading = state.stationHistoryDownloading,
+                                    onDownloadStationHistory = viewModel::downloadStationHistory,
                                 )
                                 MillibarTab.MODELS -> PowerUserScreen(
                                     bundle = activeForecast,

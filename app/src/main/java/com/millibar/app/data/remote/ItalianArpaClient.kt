@@ -61,6 +61,14 @@ class ItalianArpaClient(
      * Discovers live Italian regional ARPA stations within [maxDistanceKm] (default 40 km),
      * querying only the regional catalogs whose geographic bounding boxes overlap (lat, lon).
      */
+    /** The id this station's live readings carry (and the station archive and checks use). */
+    fun readingIdOf(st: ArpaStationInfo): String = when (st.network) {
+        GroundTruthSourceType.ARPA_LOMBARDIA -> "arpa_lom_${st.stationId}"
+        GroundTruthSourceType.ARPA_METEO3R -> "m3r_${st.stationId}"
+        GroundTruthSourceType.ARPA_VENETO -> "arpav_${st.stationId}"
+        else -> "arpa_${st.network.name}_${st.stationId}"
+    }
+
     suspend fun discoverNearbyStations(
         lat: Double,
         lon: Double,

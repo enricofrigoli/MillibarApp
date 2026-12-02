@@ -1,5 +1,7 @@
 package com.millibar.app.ui.screens
 
+import androidx.compose.material3.TextButton
+import com.millibar.app.ui.components.DpcRadarBar
 import com.millibar.app.domain.trust.TrustLevel
 import com.millibar.app.domain.trust.TrustCheck
 import com.millibar.app.domain.trust.Trust
@@ -108,6 +110,8 @@ fun NowScreen(
     radarMapClient: RadarMapClient,
     onExpandRadar: () -> Unit,
     modifier: Modifier = Modifier,
+    stationHistoryDownloading: Boolean = false,
+    onDownloadStationHistory: () -> Unit = {},
 ) {
     val now = bundle.nowSummary
     val nowPoint = bundle.hourly.firstOrNull()
@@ -150,6 +154,18 @@ fun NowScreen(
                     radarMapClient = radarMapClient,
                     onExpandFullScreen = onExpandRadar,
                 )
+            }
+        }
+
+        // 2a. Italy: the Civil Protection radar's last hour at the place (measured only; not used in any forecast)
+        now.dpcRadar?.let { dpc ->
+            item(key = "dpc_radar") {
+                SurfaceCard(
+                    title = tr("Rain Radar Italy (Last Hour)", "Regenradar Italien (letzte Stunde)", "Radar pioggia Italia (ultima ora)"),
+                    helpTopic = MetricHelpCatalog.DPC_RADAR,
+                ) {
+                    DpcRadarBar(summary = dpc)
+                }
             }
         }
 
@@ -217,6 +233,9 @@ fun NowScreen(
                 NearbyStationsCard(
                     stations = now.nearbyStations,
                     microclimateSpreadC = now.microclimateSpreadC,
+                    historyOfferMb = now.stationHistoryOfferMb,
+                    downloading = stationHistoryDownloading,
+                    onDownload = onDownloadStationHistory,
                 )
             }
         }
@@ -840,6 +859,9 @@ private fun ModelResidualRow(
 private fun NearbyStationsCard(
     stations: List<LiveStationReading>,
     microclimateSpreadC: Double?,
+    historyOfferMb: Int? = null,
+    downloading: Boolean = false,
+    onDownload: () -> Unit = {},
 ) {
     val subtitle = microclimateSpreadC?.takeIf { it >= 0.4 }?.let {
         tr(
@@ -926,6 +948,28 @@ private fun NearbyStationsCard(
                 }
                 if (idx < stations.lastIndex) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                }
+            }
+            // On mobile data the stations' two months of history wait for Wi-Fi; the user may fetch them now instead.
+            if (historyOfferMb != null && stations.any { it.trustChecked && (it.trust == null || it.trust.level == TrustLevel.NOT_VERIFIABLE) }) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+                Text(
+                    text = tr(
+                        "To check these stations for faults, Millibar compares them with their neighbours over about two months. On Wi-Fi it downloads that history by itself; on mobile data it is about $historyOfferMb MB once, then a few hundred kB per update.",
+                        "Um diese Stationen auf Fehler zu prüfen, vergleicht Millibar sie etwa zwei Monate lang mit ihren Nachbarn. Im WLAN lädt es diesen Verlauf selbst; über mobile Daten sind es einmalig etwa $historyOfferMb MB, danach einige hundert kB pro Aktualisierung.",
+                        "Per controllare queste stazioni, Millibar le confronta con le vicine su circa due mesi. In Wi-Fi scarica questo storico da sé; con i dati mobili sono circa $historyOfferMb MB una volta, poi qualche centinaio di kB per aggiornamento.",
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onDownload, enabled = !downloading) {
+                    Text(
+                        if (downloading) {
+                            tr("Downloading station history…", "Stationsverlauf wird geladen…", "Download dello storico in corso…")
+                        } else {
+                            tr("Download now (about $historyOfferMb MB)", "Jetzt laden (etwa $historyOfferMb MB)", "Scarica ora (circa $historyOfferMb MB)")
+                        },
+                    )
                 }
             }
         }
@@ -1776,6 +1820,14 @@ private fun trustFailure(e: Evidence): String {
         }
         TrustCheck.RAIN_TOTAL -> "%.0f".format(x * 100).let { p ->
             tr("It reported $p % of the rain of its neighbours in 30 days.", "Sie meldete in 30 Tagen $p % des Regens ihrer Nachbarn.", "In 30 giorni ha registrato il $p % della pioggia delle vicine.")
+        }
+        TrustCheck.SHIFT -> {
+            val h = abs(x).roundToInt()
+            if (x > 0) {
+                tr("Its readings run about $h ${plural(h, "hour", "hours")} behind its neighbours'.", "Ihre Werte laufen etwa $h ${plural(h, "Stunde", "Stunden")} hinter denen der Nachbarn her.", "I suoi valori sono in ritardo di circa $h ${plural(h, "ora", "ore")} rispetto alle vicine.")
+            } else {
+                tr("Its readings run about $h ${plural(h, "hour", "hours")} ahead of its neighbours'.", "Ihre Werte laufen etwa $h ${plural(h, "Stunde", "Stunden")} denen der Nachbarn voraus.", "I suoi valori sono in anticipo di circa $h ${plural(h, "ora", "ore")} rispetto alle vicine.")
+            }
         }
         TrustCheck.NOW -> if (x > 0) {
             tr("Its current reading is $size° warmer than its neighbours'.", "Ihr aktueller Wert ist $size° wärmer als der ihrer Nachbarn.", "Il valore attuale è $size° più caldo di quello delle vicine.")

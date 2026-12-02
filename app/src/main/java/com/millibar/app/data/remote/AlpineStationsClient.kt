@@ -104,20 +104,22 @@ class AlpineStationsClient(
         lon: Double,
         targetElevationM: Double,
         maxDistanceKm: Double = StationConstants.MAX_STATION_DISTANCE_KM,
+        /** Station ids ("ch_ABBR", "at_ID") not to use: those the station checks hold under suspicion. */
+        exclude: Set<String> = emptySet(),
     ): Triple<String, Double?, List<RawHourlyPoint>>? = withContext(Dispatchers.IO) {
         val inSwissBox = lat in 45.4..48.2 && lon in 5.6..10.9
         val inAustriaBox = lat in 46.0..49.2 && lon in 9.2..17.4
         if (!inSwissBox && !inAustriaBox) return@withContext null
 
         val bestSwiss = if (inSwissBox) {
-            loadSwissCatalog()
+            loadSwissCatalog().filter { "ch_${it.abbr}" !in exclude }
                 .map { it to CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) }
                 .filter { it.second <= maxDistanceKm }
                 .minByOrNull { CalibrationEngine.stationSelectionScore(it.second, it.first.elevationM, targetElevationM) }
         } else null
 
         val bestAustrian = if (inAustriaBox) {
-            loadAustrianCatalog()
+            loadAustrianCatalog().filter { "at_${it.id}" !in exclude }
                 .map { it to CalibrationEngine.haversineKm(lat, lon, it.lat, it.lon) }
                 .filter { it.second <= maxDistanceKm }
                 .minByOrNull { CalibrationEngine.stationSelectionScore(it.second, it.first.elevationM, targetElevationM) }

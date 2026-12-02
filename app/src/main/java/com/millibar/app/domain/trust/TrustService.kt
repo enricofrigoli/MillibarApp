@@ -145,9 +145,35 @@ object TrustService {
     /** Weaker: finds about three quarters of one-hour faults and all of two hours, with up to 0.5% false alarms. */
     private fun clockByNeighbours(own: Map<Instant, Double>, median: Map<Instant, Double>, now: Instant): Evidence {
         val x = own.filterKeys { it > now - Duration.ofDays(30) }
-        if (x.size < 480) return Evidence(TrustCheck.CLOCK, Outcome.NOT_POSSIBLE)
-        val c = timeShift(x, median, 400) ?: return Evidence(TrustCheck.CLOCK, Outcome.NOT_POSSIBLE)
-        return verdict(c, NEIGHBOUR_GAIN)
+        if (x.size < 480) return Evidence(TrustCheck.SHIFT, Outcome.NOT_POSSIBLE)
+        val c = timeShift(x, median, 400) ?: return Evidence(TrustCheck.SHIFT, Outcome.NOT_POSSIBLE)
+        val v = verdict(c, NEIGHBOUR_GAIN).copy(check = TrustCheck.SHIFT)
+        if (v.outcome != Outcome.FAILED) return v
+        // Millibar addition: a wrong clock moves the whole day, so the warmest and the coldest hour of the station's mean day
+        // both move with the shift, by about as much. A slope that gets the sun early moves only the peak: Sellero (Val
+        // Camonica) peaked 1-3 h before its neighbours while its overnight low stayed within an hour, every month; clocks
+        // one or two hours off moved both, every month (Lombardy, Jul-Oct 2026).
+        val shift = v.amount!!.toInt()
+        val (peak, low) = dayShape(x, median) ?: return v.copy(outcome = Outcome.NOT_POSSIBLE)
+        val withShift = peak * shift > 0 && low * shift > 0 && abs(peak - low) <= 1
+        return if (withShift) v else Evidence(TrustCheck.SHIFT, Outcome.PASSED, 0.0)
+    }
+
+    /** How many hours later the station's mean day peaks and bottoms out than the neighbours' (positive: later). */
+    private fun dayShape(own: Map<Instant, Double>, reference: Map<Instant, Double>): Pair<Int, Int>? {
+        val times = own.keys.filter { it in reference }
+        if (times.size < 480) return null
+        fun mean(f: (Instant) -> Double): DoubleArray {
+            val sum = DoubleArray(24); val n = IntArray(24)
+            for (t in times) { val h = Math.floorMod(t.epochSecond / 3600, 24L).toInt(); sum[h] += f(t); n[h]++ }
+            return DoubleArray(24) { if (n[it] == 0) Double.NaN else sum[it] / n[it] }
+        }
+        val a = mean { own.getValue(it) }; val b = mean { reference.getValue(it) }
+        if (a.any { it.isNaN() } || b.any { it.isNaN() }) return null
+        fun gap(x: Int, y: Int) = Math.floorMod(x - y + 12, 24) - 12
+        fun argMax(d: DoubleArray) = d.indices.maxBy { d[it] }
+        fun argMin(d: DoubleArray) = d.indices.minBy { d[it] }
+        return gap(argMax(a), argMax(b)) to gap(argMin(a), argMin(b))
     }
 
     private fun verdict(c: Map<Int, Double>, gain: Double): Evidence {

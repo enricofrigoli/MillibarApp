@@ -707,6 +707,96 @@ fun DwdRadarNowcastBar(
     }
 }
 
+/**
+ * Italy: the Civil Protection radar's last hour at the place (Radar-DPC SRI), one bar per picture (every ten minutes),
+ * in the same style as the DWD point radar. Measured only; not used in any forecast.
+ */
+@Composable
+fun DpcRadarBar(
+    summary: com.millibar.app.domain.model.DpcRadarSummary,
+    modifier: Modifier = Modifier,
+) {
+    if (summary.steps.isEmpty()) return
+    val rates = remember(summary) { summary.steps.map { it.rateMmH } }
+    val maxScale = remember(rates) { max(1.5, (rates.maxOrNull() ?: 0.0) * 1.15) }
+    val newest = summary.steps.last()
+    val wetHere = newest.rateMmH >= com.millibar.app.data.remote.DpcRadarClient.WET_MM_H
+    val headline = when {
+        wetHere -> tr(
+            "Rain on the radar here now · ${"%.1f".format(newest.rateMmH)} mm/h",
+            "Hier zeigt das Radar gerade Regen · ${"%.1f".format(newest.rateMmH)} mm/h",
+            "Il radar mostra pioggia qui adesso · ${"%.1f".format(newest.rateMmH)} mm/h",
+        )
+        summary.nearestKm != null -> {
+            val km = summary.nearestKm.roundToInt().coerceAtLeast(1)
+            val dir = compassLabel(summary.nearestBearingDeg)
+            tr("Rain on the radar about $km km away ($dir)", "Regen auf dem Radar in etwa $km km ($dir)", "Pioggia sul radar a circa $km km ($dir)")
+        }
+        else -> tr(
+            "No rain on the radar within ${summary.reachKm} km",
+            "Kein Regen auf dem Radar im Umkreis von ${summary.reachKm} km",
+            "Nessuna pioggia sul radar entro ${summary.reachKm} km",
+        )
+    }
+    val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+    val anyRain = rates.any { it >= 0.05 }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = headline,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (wetHere) SkyAccent else EmeraldOk,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (anyRain) 52.dp else 24.dp)
+                .drawWithCache {
+                    val n = rates.size
+                    val gap = 3.5f
+                    val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(3f)
+                    val cr = CornerRadius(4f, 4f)
+                    onDrawBehind {
+                        for (idx in 0 until n) {
+                            val rate = rates[idx]
+                            val x = idx * (barW + gap)
+                            drawRoundRect(color = trackColor, topLeft = Offset(x, 0f), size = Size(barW, size.height), cornerRadius = cr)
+                            if (rate >= 0.05) {
+                                val h = ((rate / maxScale).toFloat().coerceIn(0.14f, 1f)) * size.height
+                                val c = when {
+                                    rate < 1.0 -> SkyAccent
+                                    rate < 4.0 -> EmeraldOk
+                                    else -> AmberWarm
+                                }
+                                drawRoundRect(color = c, topLeft = Offset(x, size.height - h), size = Size(barW, h), cornerRadius = cr)
+                            }
+                        }
+                    }
+                },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(formatLocalHour(summary.steps.first().epochSec), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatLocalHour(newest.epochSec), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(
+            text = tr(
+                "Measured, no forecast · newest picture ${formatLocalHour(summary.pictureEpochSec)} · ${com.millibar.app.data.remote.DpcRadarClient.CREDIT}",
+                "Gemessen, keine Vorhersage · neuestes Bild ${formatLocalHour(summary.pictureEpochSec)} · ${com.millibar.app.data.remote.DpcRadarClient.CREDIT}",
+                "Misurato, nessuna previsione · immagine più recente ${formatLocalHour(summary.pictureEpochSec)} · ${com.millibar.app.data.remote.DpcRadarClient.CREDIT}",
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 private class DwdRadarStats(
     val ratesMmH: DoubleArray,
     val total2hMm: Double,
@@ -1257,7 +1347,20 @@ fun Past24hHistoryChart(
     modifier: Modifier = Modifier,
 ) {
     if (points.size < 2) return
-    var selectedIdx by remember(points, metric) { mutableIntStateOf(points.lastIndex) }
+    // Opens on the newest hour that has a value: a station that reports late ends before "Now".
+    var selectedIdx by remember(points, metric) {
+        mutableIntStateOf(
+            points.indexOfLast {
+                when (metric) {
+                    Past24hMetric.TEMP -> it.tempC
+                    Past24hMetric.RAIN -> it.precipMm
+                    Past24hMetric.HUMIDITY -> it.relativeHumidityPct
+                    Past24hMetric.SOLAR -> it.solarRadiationWm2
+                    Past24hMetric.WIND_GUSTS -> it.windSpeedKmh ?: it.windGustKmh
+                } != null
+            }.takeIf { it >= 0 } ?: points.lastIndex,
+        )
+    }
     val clampedIdx = selectedIdx.coerceIn(0, points.lastIndex)
     val nowLabel = tr("Now", "Jetzt", "Ora")
 
