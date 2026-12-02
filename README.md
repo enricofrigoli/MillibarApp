@@ -27,7 +27,8 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 | **Zero Location Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE` are requested in `AndroidManifest.xml`. Cities are selected manually via geocoding. |
 | **Zero Cloud Auto-Backup** | `android:allowBackup="false"` and strict backup exclusion rules prevent Android Auto Backup / cloud sync from uploading your cities, calibration history, or keys. Portable backups use **passphrase-encrypted `.mbar` files** (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) saved to any drive you choose. |
 | **Zero Background Battery Drain by Default** | Background `WorkManager` jobs are **disabled by default**. Millibar automatically verifies matured `+24h`/`+48h` forecast snapshots silently whenever you open the app (with an optional 24h Wi-Fi-only background toggle in Settings that makes `0` personal API calls). |
-| **Strict Spatial Discipline (`≤ 40 km`)** | Live ground stations, METARs, and regulatory air quality monitors beyond **40 km** are strictly excluded so distant lowland airports never distort Alpine valleys or local microclimates. |
+| **Strict Spatial Discipline** | Stations shown in the app and regulatory air quality monitors are limited to **40 km**. Forecast corrections never come from a single station: they pool the current errors of at least five trusted stations within 60 km, weighted by distance and height, so a distant lowland airport cannot distort an Alpine valley. |
+| **Measured, Not Hand-Tuned** | Model weights, uncertainty ranges and rain chances come from a year of forecast errors at 60 European stations, and every rule was replayed against the previous engine on stations it was not fitted on. |
 | **Independent Benchmarking (Optional BYOK)** | Optional personal keys for **Google Weather** (WeatherNext / MetNet-3) and **Rainbow.ai** (1 km AI radar `0–4h` + map frames) are encrypted in Android Keystore, isolated from disk HTTP cache, and **never blended** into Millibar's weighted consensus — letting you scientifically score commercial AI models against local stations. |
 
 ---
@@ -35,12 +36,12 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 ## Feature Overview
 
 ### 1. Forecast Tab (Everyday Glance)
-* **Consensus Hero Card:** Elevation-downscaled, station-anchored temperature, apparent temperature (Steadman), true 24-hour local-calendar High/Low, and a **Confidence Pill** (`agreeing / total models` + spread classification).
+* **Consensus Hero Card:** Elevation-downscaled temperature corrected by the pooled current errors of nearby stations, apparent temperature (Steadman), true 24-hour local-calendar High/Low, and a **Confidence Pill** (`agreeing / total models` + spread classification).
 * **Official Weather Warnings:** Live **DWD** alerts (Germany) and bilingual, altitude-filtered **EUMETNET MeteoAlarm CAP** warnings (Italy & Europe — prevents >2000 m mountain-ridge alerts from spamming lowland cities).
 * **Run-to-Run Shift Banner (`dProg/dt`):** Surfaces meaningful warmer, cooler, wetter, or drier shifts relative to yesterday's model runs.
 * **Contextual 6-Hour Hyper-Short Nowcast (15-Min):** Automatically promoted when precipitation or gusts `≥ 45 km/h` are expected, fusing 15-minute high-res NWP with live 5-min DWD 1 km radar (Germany) or optional 1-min Rainbow.ai radar (all of Europe).
-* **36-Hour Confidence Chart:** Zero-allocation `drawWithCache` canvas showing consensus temperature, shaded `p10–p90` multi-model + ensemble uncertainty band, and conditional vs. peak precipitation bars.
-* **10-Day Outlook:** City-local calendar grouping (retained up to `23:59` local time), per-model 24h precipitation sum medians (no scattered-shower zeroing), snowfall totals, model-split notes, and `dProg/dt` trend chips.
+* **36-Hour Confidence Chart:** Zero-allocation `drawWithCache` canvas showing consensus temperature, shaded calibrated 80% uncertainty range (fitted on observed errors), and conditional vs. peak precipitation bars.
+* **10-Day Outlook:** City-local calendar grouping (retained up to `23:59` local time), calibrated daily chance of at least 1 mm, per-model 24h precipitation sum medians (no scattered-shower zeroing), snowfall totals, model-split notes, and `dProg/dt` trend chips.
 * **100% Offline Sun, Mountain Horizon & Moon Card:** Exact NOAA / Jean Meeus sunrise, solar noon, sunset, civil twilight, golden hour, daily daylight delta vs. yesterday, lunar phase/illumination, and **30 m Copernicus 3D Mountain Horizon** direct valley-floor sunshine shading.
 
 ### 2. Now Tab (Real-Time Situational Awareness)
@@ -54,7 +55,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 * **72-Hour Interactive Spaghetti Chart:** Compare every individual NWP model across 8 variables (`Temp`, `Precip`, `Wind`, `Gusts`, `Dew Pt`, `Clouds`, `Solar`, `0°C Lvl`), toggle individual models on/off, scrub hour-by-hour, and overlay the independent **Google Weather Benchmark** curve if configured.
 * **Run-to-Run Forecast Evolution (`dProg/dt`):** Overlays Current vs. `-24h` and `-48h` runs (anchored to Millibar consensus with automatic local SQLite snapshot fallback offline).
 * **Model Disagreement Highlights:** Automatically surfaces the largest 72h precipitation, temperature, wind gust, and bimodal low-stratus/fog splits.
-* **On-Device SQLite Self-Calibration Loop:** Displays per-variable model weights, EWMA bias, MAE, and verified sample count `N`; toggle local calibration on/off to compare calibrated vs. raw prior fusion; pick custom regional ARPA or SYNOP ground-truth stations; run manual verification or reset history per city.
+* **On-Device SQLite Verification Loop:** Displays per-variable model weights (measured, shipped with the app), EWMA bias, MAE, and verified sample count `N` against your ground-truth station; toggle the pooled station correction on/off; pick custom regional ARPA or SYNOP ground-truth stations; run manual verification or reset history per city.
 
 ---
 
@@ -77,8 +78,9 @@ flowchart TD
     VM --> REPO["WeatherRepository (Orchestration, TTL Caching, Verification & Backup)"]
 
     subgraph DOMAIN["Pure Kotlin Domain Engines (Unit-Tested)"]
-        RR["RegionResolver (Sub-Region & Prior Matrix)"]
+        RR["RegionResolver (Sub-Region & Model Roster)"]
         WFE["WeatherFusionEngine (Variable-Specific Fusion)"]
+        ST["engine/Statistics + Pooling (Measured Weights, Ranges, Pooled Station Errors)"]
         CE["CalibrationEngine (21-Day EWMA + Live Lapse Rate)"]
         NTE["NowTelemetryEngine (Residuals, 3-Tier AQ, Past 24h)"]
         FTE["ForecastTrendEngine (dProg/dt Evolution)"]
@@ -94,8 +96,8 @@ flowchart TD
     end
 
     subgraph REMOTE["Direct HTTPS Open Data + Optional BYOK"]
-        OM["Open-Meteo (Multi-Model NWP, 15m, Ensemble, PrevRuns, CAMS, DEM)"]
-        NAT["National/Regional Networks (DWD Bright Sky, 5 Italian ARPA, MeteoSwiss, GeoSphere AT, UBA, METAR, Sensor.Community)"]
+        OM["Open-Meteo (Multi-Model NWP, 15m, PrevRuns, CAMS, DEM)"]
+        NAT["National/Regional Networks (DWD Bright Sky, 5 Italian ARPA, MeteoHub, MeteoSwiss, GeoSphere AT, UBA, METAR, Sensor.Community)"]
         WARN["Warnings & Radar (MeteoAlarm CAP, Avalanche Bulletins, RainViewer, OSM)"]
         BYOK["Optional BYOK (Google Weather X-Goog-Api-Key, Rainbow.ai) — Cache-Control: no-store"]
     end
@@ -108,17 +110,17 @@ flowchart TD
 
 ---
 
-## Regional Multi-Model Roster
+## Multi-Model Roster
 
-Millibar selects genuinely distinct numerical cores per sub-region and prevents nested ICON sibling double-counting (`ICON-CH1` suppresses `ICON-CH2` from `0–33h` and hands off seamlessly at `+34h`; `ICON-EU` is damped `0.25×` when `ICON-D2` or `ICON-2I` is present):
+Millibar asks Open-Meteo for every distinct model everywhere; a model returns nothing outside its domain and drops out, so there are no hand-drawn region boxes. Models that Open-Meteo serves under several names (ICON-D2 and D2-RUC, ICON-EU on two grids, AROME HD and AROME France, HARMONIE KNMI and DMI) are merged into one forecast, and the near twins ICON-CH1 and ICON-CH2 share one vote, so no forecast counts twice.
 
-| Sub-Region | High-Res Convection-Permitting (`1–2.2 km`) | MOS / Global / Medium-Range | Ground Truth (`AUTO_DEFAULT`) |
-| --- | --- | --- | --- |
-| **DE North / West** | `ICON-D2` (2.2 km), `AROME` (1.5 km), `KNMI HARMONIE` (2 km) | `DWD MOSMIX`, `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | DWD SYNOP (Bright Sky) |
-| **DE South / Alps** | `ICON-D2` (2.2 km), `AROME` (1.5 km), `C-LAEF` (1 km), `ICON-CH1` (1 km) → `ICON-CH2` (2.1 km, 120h) | `DWD MOSMIX`, `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | DWD SYNOP (Bright Sky) |
-| **IT North (Alps & Po Valley)** | `ItaliaMeteo ICON-2I` (2.2 km, 72h), `AROME` (1.5 km), `ICON-CH1` → `ICON-CH2`, `C-LAEF` (1 km), `ICON-D2` | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` | Auto Regional ARPA (Lombardia / Alto Adige / Trentino / Meteo 3R / Veneto) → Analysis fallback |
-| **IT Central / South** | `ItaliaMeteo ICON-2I` (2.2 km, 72h), `AROME` (1.5 km, west of `12.6°E` & north of `39.5°N`) | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU`, `NOAA GFS` | Auto Regional ARPA (if `≤ 40 km`) → Elevation-matched Open-Meteo Analysis |
-| **Switzerland / Austria / EU** | Coordinate-matched `ICON-CH1/CH2`, `C-LAEF`, `ICON-D2`, `AROME` | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU`, `NOAA GFS` | MeteoSwiss SwissMetNet / GeoSphere TAWES → Open-Meteo Analysis |
+| Kind | Models | In the blend |
+| --- | --- | --- |
+| **High-res convection-permitting (`1–2.5 km`)** | `ICON-D2`, `ItaliaMeteo ICON-2I`, `ICON-CH1` → `ICON-CH2`, `AROME`, `HARMONIE (KNMI/DMI)`, `C-LAEF` | Measured weights (C-LAEF: medians only, not yet measured) |
+| **Global / medium-range** | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` → `ICON global`, `ARPEGE`, `UKMO`, `NOAA GFS`, `GEM` | Measured weights |
+| **Baselines** | `DWD MOSMIX` (Germany), optional `Google Weather` | Plotted and scored, never blended |
+
+Ground truth for the scorecard (`AUTO_DEFAULT`): DWD SYNOP (Germany), auto-matched regional ARPA (Italy), MeteoSwiss SwissMetNet / GeoSphere TAWES (Alps), Open-Meteo analysis as fallback.
 
 ---
 
@@ -196,9 +198,9 @@ Detailed engineering, meteorological, security, and user guides are located unde
 
 Millibar relies on publicly funded European meteorological & environmental open data. Full per-source license details are listed in [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) and inside the app under **Models → Open Data Sources & Licenses**:
 
-* Weather models, ensembles, air quality, satellite solar & Copernicus DEM via **[Open-Meteo.com](https://open-meteo.com/)** (**CC-BY 4.0**), integrating **DWD**, **ItaliaMeteo / ARPAE**, **MeteoSwiss**, **GeoSphere Austria**, **Météo-France**, **KNMI**, **ECMWF**, **NOAA**, and **EUMETSAT**.
+* Weather models, air quality, satellite solar & Copernicus DEM via **[Open-Meteo.com](https://open-meteo.com/)** (**CC-BY 4.0**), integrating **DWD**, **ItaliaMeteo / ARPAE**, **MeteoSwiss**, **GeoSphere Austria**, **Météo-France**, **KNMI / DMI**, **ECMWF**, **UK Met Office**, **Environment and Climate Change Canada**, **NOAA**, and **EUMETSAT**.
 * German SYNOP observations, MOSMIX, alerts, and 1 km radar via **DWD Open Data / [Bright Sky](https://brightsky.dev/)** (**MIT / DWD GeoNutzV**).
-* Italian regional observations & avalanche bulletins via **ARPA Lombardia**, **Provincia Autonoma di Bolzano (Open Data Hub)**, **MeteoTrentino**, **Meteo 3R (ARPA Piemonte / ARPAL / Valle d'Aosta)**, and **ARPAV Veneto**.
+* Italian regional observations & avalanche bulletins via **Agenzia ItaliaMeteo MeteoHub** (regional civil-protection networks, CC-BY), **ARPA Lombardia**, **Provincia Autonoma di Bolzano (Open Data Hub)**, **MeteoTrentino**, **Meteo 3R (ARPA Piemonte / ARPAL / Valle d'Aosta)**, and **ARPAV Veneto**.
 * Swiss & Austrian observations via **MeteoSwiss OGD** and **GeoSphere Austria Data Hub** (**CC-BY 4.0**).
 * Official severe weather & avalanche warnings via **EUMETNET MeteoAlarm**, **Avalanche.report (Euregio)**, and **Lawinenwarndienst Bayern**.
 * Air quality & aviation observations via **Umweltbundesamt (UBA Germany)**, **Sensor.Community**, and **NOAA AviationWeather**.

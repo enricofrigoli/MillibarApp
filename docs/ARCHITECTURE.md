@@ -20,8 +20,9 @@ app/src/main/java/com/millibar/app/
 │   │   ├── Daos.kt                  # Room DAOs with transactional backup/restore & matured snapshot queries
 │   │   └── MillibarDatabase.kt      # Room database v3 with non-destructive MIGRATION_1_2 and MIGRATION_2_3
 │   ├── remote/
-│   │   ├── OpenMeteoClient.kt       # Multi-model NWP, minutely_15, ensemble, previous runs, CAMS AQ, Meteosat solar, DEM horizon, geocoding
-│   │   ├── BrightSkyClient.kt       # DWD SYNOP current/past, MOSMIX, DWD alerts, 1 km 5-min radar nowcast
+│   │   ├── OpenMeteoClient.kt       # Multi-model NWP (twin names merged per model), minutely_15, previous runs, model temperature at pooled stations, CAMS AQ, Meteosat solar, DEM horizon, geocoding
+│   │   ├── BrightSkyClient.kt       # DWD SYNOP current/past, DWD temperature-station list (pooling), MOSMIX, DWD alerts, 1 km 5-min radar nowcast
+│   │   ├── MeteoHubClient.kt        # Agenzia ItaliaMeteo MeteoHub civil-protection stations (CC-BY), latest temperature for pooling; heights from a shipped list
 │   │   ├── ItalianArpaClient.kt     # 5 Italian regional APIs (Lombardia, Alto Adige, Trentino, Meteo 3R, XXE-hardened Veneto SAX stream)
 │   │   ├── AlpineStationsClient.kt  # MeteoSwiss SwissMetNet (live + 72h recent CSV) & GeoSphere Austria TAWES (live + 72h historical)
 │   │   ├── LiveNowClients.kt        # NOAA AviationWeather METAR, Sensor.Community street cluster, UBA Germany v4 & ARPA Lombardia AQ
@@ -36,9 +37,14 @@ app/src/main/java/com/millibar/app/
 │       └── CalibrationWorker.kt     # Optional 24h unmetered Wi-Fi WorkManager worker (disabled by default; 0 BYOK calls)
 ├── domain/
 │   ├── model/WeatherModels.kt       # @Immutable @Serializable domain models & enums (ModelId, RegionTag, WeatherVariable, FusedForecastBundle, etc.)
-│   ├── RegionResolver.kt            # Sub-region classifier, independent model rosters, horizon/variable prior weights, country default timezones
-│   ├── CalibrationEngine.kt         # 21-day EWMA bias/MAE updates, diurnal selection, shrinkage, inverse-MAE² multipliers, live vertical lapse rate
-│   ├── WeatherFusionEngine.kt       # Core variable-specific multi-model fusion, daily aggregation, disagreement highlights, 15-min nowcast cross-fade
+│   ├── engine/                      # Ported from the dev weather app (Dec 2026 accuracy port)
+│   │   ├── Statistics.kt            # Shipped error statistics (statistics.json): minimum-variance weights, calibrated ranges, daily rain chance
+│   │   ├── SpreadModel.kt, Weights.kt, Merge.kt # Range model, weight solver, merging a model's Open-Meteo names
+│   │   ├── Pooling.kt               # Kriging-style pooling of station errors (Anchoring, CurrentAdjustment)
+│   │   └── StationErrors.kt         # Pool candidates (60 km, gross-error check, network twins) and their errors against the models
+│   ├── RegionResolver.kt            # Sub-region classifier, model roster (every distinct Open-Meteo model), country default timezones
+│   ├── CalibrationEngine.kt         # 21-day EWMA verification records for the scorecard, station selection score, live vertical lapse rate
+│   ├── WeatherFusionEngine.kt       # Core variable-specific multi-model fusion (measured weights, pooled corrections), daily aggregation, disagreement highlights, 15-min nowcast cross-fade
 │   ├── NowTelemetryEngine.kt        # Live station residuals, 3-tier AQ deltas, Meteosat solar & UV window, past-24h history summary
 │   ├── ForecastTrendEngine.kt       # Run-to-run dProg/dt shifts anchored to consensus (Open-Meteo Previous Runs + SQLite fallback)
 │   ├── AstronomyEngine.kt           # 100% offline NOAA/Jean Meeus solar & lunar math + 3D Copernicus mountain horizon ray intersection
@@ -84,8 +90,8 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 | Table | Primary Key | Purpose | Retention / TTL |
 | --- | --- | --- | --- |
 | `saved_locations` | `id` (auto) | Saved cities, coordinates, elevation (`m`), `RegionTag`, ground-truth preference, optional pinned `ArpaStationInfo` JSON, `isPrimary`. | Permanent until deleted by user |
-| `cached_forecasts` | `locationId` | Serialized multi-model NWP payload, ensemble spread, DWD obs, alerts, CAMS AQ, 15-min series, previous runs, and `RawRegionalContext` (including cached 3D mountain horizon & Google benchmark). | **25 min** TTL (`cacheTtlSec`); falls back to stale cache if offline |
-| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, and merged past-24h observed history. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
+| `cached_forecasts` | `locationId` | Serialized multi-model NWP payload, ensemble column (kept empty since the accuracy port; schema unchanged), DWD obs, alerts, CAMS AQ, 15-min series, previous runs, and `RawRegionalContext` (including cached 3D mountain horizon & Google benchmark). | **25 min** TTL (`cacheTtlSec`); falls back to stale cache if offline |
+| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, and merged past-24h observed history. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
 | `forecast_snapshots` | `(locationId, modelId, targetEpochHour, leadBucketHours)` | Immutable `+24h` and `+48h` forecasts captured at `00/06/12/18 UTC` synoptic hours for every active model (including `GOOGLE_WEATHER` when configured). Indexed on `(locationId, verified, targetEpochHour)`. | Pruned after **45 days** |
 | `observed_ground_truth` | `(locationId, epochHour)` | Historical hourly observations fetched from DWD SYNOP, Italian ARPA, MeteoSwiss, GeoSphere AT, or Open-Meteo Analysis. | Pruned after **45 days** |
 | `model_calibration_stats` | `(locationId, modelId, variable)` | Rolling 21-day EWMA `sampleCount`, `ewmaBias`, `ewmaMae`, `ewmaRmseSq`, and `lastVerifiedEpochSec`. Stores standard `WeatherVariable` names plus `TEMPERATURE_DAY` and `TEMPERATURE_NIGHT` without requiring schema changes. | Permanent until user resets city |

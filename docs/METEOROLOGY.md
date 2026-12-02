@@ -4,22 +4,19 @@ This document details every physical, statistical, and astronomical algorithm im
 
 ---
 
-## 1. Independent Model Selection & Anti-Double-Counting
+## 1. Models, Measured Weights & Anti-Double-Counting
 
-Most consumer weather apps average APIs that secretly share the same underlying numerical model (e.g., blending multiple wrappers around ECMWF IFS or ICON). [`RegionResolver`](../app/src/main/java/com/millibar/app/domain/RegionResolver.kt) and [`WeatherFusionEngine.resolveWeights`](../app/src/main/java/com/millibar/app/domain/WeatherFusionEngine.kt) enforce core independence:
+Since the accuracy port (December 2026) the blend follows the measured method of the dev weather app: weights, ranges and rain chances come from a year of forecast errors at 60 stations (`statistics.json`, shipped as a resource and read by [`Statistics`](../app/src/main/java/com/millibar/app/domain/engine/Statistics.kt)), and every rule was replayed against the frozen v0.1.1 engine on stations its figures were not fitted on (`ReplayTest`).
 
-1. **Nested ICON Sibling Suppression:**
-   * When `ICON-CH1` (`1.0 km`, `0–33h`) is present at a given hour, sibling `ICON-CH2` (`2.1 km`, `0–120h`) receives `0.0` fusion weight. At `+34h`, when `ICON-CH1` ends, `ICON-CH2` seamlessly takes over without discontinuity.
-   * When `ICON-D2` (`2.2 km`) or `ICON-2I` (`2.2 km`) is present at an hour, parent `ICON-EU` (`7 km`) prior weight is multiplied by `0.25`.
-2. **Strict Domain Boundaries:**
-   * Météo-France `AROME HD` (`1.5 km`) stops returning valid points east of `~12.6°E` and south of `~39.5°N`. `RegionResolver` includes `AROME` for Tyrrhenian/Rome (`lon ≤ 12.6`, `lat ≥ 39.5`) and skips empty requests for Adriatic/Southern Italy.
-3. **Variable-Capability Masks:**
-   * `ECMWF AIFS` (AI) does not publish native wind gusts (`supportsNativeGusts = false`) and receives `0.0` weight for `WIND_GUSTS`.
-   * `FREEZING_LEVEL` assigns non-zero priors only to models publishing native `freezing_level_height` on Open-Meteo (`ICON-CH1`, `ICON-CH2`, `ICON-D2`, `ICON-2I`, `HARMONIE`, `ICON-EU`, `GFS`).
-4. **Extreme-Event Damping:**
-   * When preliminary median temperature is `≤ -5.0°C` or `≥ 33.0°C`, or any model predicts sustained wind `≥ 54 km/h` (`15 m/s` gale), `ECMWF AIFS` and `NOAA GFS` weights are multiplied by `0.25×` to prevent AI smoothing of extreme tails.
-5. **Strict Benchmark Isolation:**
-   * `ModelId.GOOGLE_WEATHER` has `isBenchmarkOnly = true`. `WeatherFusionEngine.fuse` filters it out before indexing or weighting (`priorWeight == 0.0`). It is only plotted as an independent overlay and verified against local stations in SQLite.
+1. **One member per distinct forecast:** Open-Meteo serves some models under several names. Each [`ModelId`](../app/src/main/java/com/millibar/app/domain/model/WeatherModels.kt) lists all its names (`openMeteoNames`) and the names are merged into one series per hour (first non-null value), so no forecast counts twice: ICON-D2 = D2-RUC for the first 27 h, ICON-EU = its native grid, then ICON global; AROME HD then AROME France; HARMONIE KNMI then DMI; GFS = `gfs_global`. A live check (`LiveRosterTest`) confirms no two members return identical series.
+2. **Near twins share one vote:** ICON-CH1 and ICON-CH2 are one member (CH1 while it runs, then CH2). Over 30 daily runs at 35 Alpine stations CH1 beat CH2 by 2.5–5.5% on temperature, so it comes first.
+3. **Coverage without hand-drawn boxes:** every distinct Open-Meteo model is requested everywhere; outside its domain a model returns empty series and drops out. New members: ARPEGE Europe, UKMO and GEM.
+4. **Minimum-variance weights:** temperature and dew point use the shipped weights for the models present at that lead time (leads 1, 3, 5, 7 days; shrunk 30% towards equal weights; difficulty-normalised). Unknown models, or fewer than two known ones, mean equal weights. Wind speed uses the temperature weights (replay: −1.3% error one day ahead against +0.8% for a plain mean).
+5. **No jumps where a model ends:** a model whose forecast ends before the others loses its weight linearly over its last 12 hours.
+6. **Variable masks:** ECMWF AIFS publishes no gusts and only 6-hourly rain, so it is left out of gusts and of the hourly rain share.
+7. **Baselines outside the blend:** `DWD MOSMIX` (station statistics) and `GOOGLE_WEATHER` (`isBenchmarkOnly`) are plotted and scored but never weighted: MOSMIX is not in the measured statistics, and adding an unmeasured member would undo what the weights were fitted for.
+
+The v0.1.1 rules this replaced (hand-written prior weights per region, the AROME box, ICON-EU damping, extreme-event damping of AIFS/GFS) were not measured; the replay found the shipped weights better at 1, 3, 5 and 7 days in almost every area.
 
 ---
 
@@ -41,9 +38,11 @@ $$T_{\text{target}} = T_{\text{source}} + \frac{z_{\text{target}} - z_{\text{sou
 * Selects the highest-scoring same-slope pair maximizing $\Delta z - 15 \cdot d_{\text{pair}}$ and flags a **Valley Inversion / Isothermal Regime** whenever $\Gamma > -0.15\text{ °C}/100\text{ m}$.
 
 ### Elevation-Aware Station Selection Score
-When choosing the best nearby station for anchoring or ground truth, [`CalibrationEngine.stationSelectionScore`](../app/src/main/java/com/millibar/app/domain/CalibrationEngine.kt) penalizes every `80 m` of altitude mismatch as `1 km` of extra distance:
+When choosing the best nearby station for the shown observation or ground truth, [`CalibrationEngine.stationSelectionScore`](../app/src/main/java/com/millibar/app/domain/CalibrationEngine.kt) counts `100 m` of altitude mismatch like `5 km` of distance, and every minute of age beyond 20 like `100 m` (dev app; a station more than 200 m higher or lower was almost never closer to the truth than the models, however near). Stations of unknown height come last:
 
-$$\text{score}(s) = d_{\text{km}}(s) + \frac{|z_s - z_{\text{city}}|}{80.0}$$
+$$\text{score}(s) = d_{\text{km}}(s) + 0.05\,|z_s - z_{\text{city}}| + 0.1\,\max(0,\ \text{age}_{\text{min}} - 20)$$
+
+An airport METAR within `5 km` and `50 m` of a national station is the same air and is merged onto it.
 
 ---
 
@@ -52,37 +51,36 @@ $$\text{score}(s) = d_{\text{km}}(s) + \frac{|z_s - z_{\text{city}}|}{80.0}$$
 Implemented in [`WeatherFusionEngine.fuse`](../app/src/main/java/com/millibar/app/domain/WeatherFusionEngine.kt):
 
 ### 3.1 Temperature (`2 m`)
-1. Each model's raw value is elevation-adjusted if needed, then corrected using its diurnal (`Day` vs. `Night`) EWMA bias record when calibration is enabled.
-2. Merged temperature is the normalized weighted mean $\hat{T}_h = \sum_m w_m T_{m,h}$.
-3. **0–3h SYNOP / Official Station Anchor:** If a fresh (`≤ 90 min`) official station within `40 km` exists, an anchor offset $\Delta_{\text{obs}} = \mathrm{clamp}(T_{\text{obs,adj}} - \bar{T}_{h=0}, -4.0, +4.0)$ is blended with exponential decay over hours `0..3` only (never applied to past hours):
-   $$\hat{T}_h \leftarrow \hat{T}_h + \Delta_{\text{obs}} \cdot e^{-h / 1.5}, \quad h \in \{0, 1, 2, 3\}$$
-4. **Uncertainty Ribbon:** $p_{10} = \min(\mathrm{quantile}_{0.10}(T_m),\, p_{10,\text{ens}})$ and $p_{90} = \max(\mathrm{quantile}_{0.90}(T_m),\, p_{90,\text{ens}})$.
+1. Merged temperature is the weighted mean with the shipped weights $w_m$ (section 1): $\hat{T}_h = \sum_m w_m T_{m,h}$.
+2. **Pooled current-error correction (now and the next 12 h):** each trusted official station within `60 km` (up to 12; at least 5, otherwise nothing is done) gives its latest error against the models at its own spot and height. The errors are pooled with kriging weights from a covariance in distance and height with a large "does not transfer" share ([`CurrentAdjustment`](../app/src/main/java/com/millibar/app/domain/engine/Pooling.kt): 160 km, 4000 m, nugget 0.5) and faded by age (93% after 1 h, 37% after 6 h, 0 after 12 h). Dev app test: error −26%, −17%, −8% in three areas. Single-station corrections are never used: the nearest station's correction made forecasts worse in every area tested, and v0.1.1's 0–3 h station anchor and EWMA bias were worse at 17 of 23 stations in the replay. The Models tab's "apply calibration" switch turns this correction off.
+3. **Calibrated 80% range:** half-width $1.2816\sqrt{a + b\,s^2}$, where $s$ is the models' standard deviation and $a, b$ were fitted on forecast errors by area (DE, IT, rest of Europe) and lead time. In the replay this range held the truth 78–89% of the time; v0.1.1's 10th–90th model percentiles held it 19–56%.
 
 ### 3.2 Dew Point & Thermodynamically Consistent Humidity
-Averaging relative humidity directly produces physically inconsistent states when models disagree on temperature. Millibar instead merges **Dew Point ($T_d$)** via weighted mean (clamped $\hat{T}_d \le \hat{T}$), then recomputes **Relative Humidity** via Magnus-Tetens:
+Averaging relative humidity directly produces physically inconsistent states when models disagree on temperature. Millibar instead merges **Dew Point ($T_d$)** via weighted mean with its own shipped weights (clamped $\hat{T}_d \le \hat{T}$), then recomputes **Relative Humidity** via Magnus-Tetens:
 
 $$\text{RH} = \mathrm{clamp}\!\left(100 \cdot \exp\!\left(\frac{17.625\,\hat{T}_d}{243.04 + \hat{T}_d} - \frac{17.625\,\hat{T}}{243.04 + \hat{T}}\right),\, 1,\, 100\right)$$
 
 ### 3.3 Precipitation (Anti-Drizzle-Smearing)
 Simple arithmetic averaging turns a sharp 10 mm convective shower with 1-hour timing jitter into 3 hours of fake 2 mm drizzle. Millibar separates **probability** from **conditional intensity**:
-1. **Sliding `±1h` Window PoP:** For each model $m$, check $\max(P_{m,h-1}, P_{m,h}, P_{m,h+1}) \ge 0.2\text{ mm}$, sum precipitation weights of wet models, and blend with ensemble/explicit PoP.
+1. **Hourly PoP:** the share of members with hourly rain that give $\ge 0.1\text{ mm}$ in that hour.
 2. **Conditional Wet Intensity:** Let $W = \{P_{m,h} \mid P_{m,h} \ge 0.1\text{ mm}\}$.
    * If $\text{PoP} \ge 30\%$ and $W \neq \emptyset$: $\hat{P}_h = \mathrm{median}(W)$.
    * If $20\% \le \text{PoP} \le 29\%$ and $W \neq \emptyset$: smooth linear taper $\hat{P}_h = \mathrm{median}(W) \cdot \frac{\text{PoP} - 15}{15}$.
    * Otherwise: $\hat{P}_h = 0.0\text{ mm}$.
-3. **Peak Upper Bound:** $\hat{P}_{\text{peak},h} = \max(\mathrm{quantile}_{0.90}(P_m),\, p_{90,\text{ens}},\, \hat{P}_h)$.
-4. **Daily 24h Rain Totals:** Computed as $\max\left(\sum_h \hat{P}_h,\; \mathrm{median}_m\!\left(\sum_h P_{m,h}\right)\right)$ when daily max $\text{PoP} \ge 20\%$, preventing scattered showers across hours from collapsing to `0.0 mm`.
-5. **Germany Radar Cross-Fade:** At hours `0` and `1`, live DWD 5-min radar replaces hour `0` and cross-fades `65% radar / 35% NWP` at hour `1`.
+3. **Peak Upper Bound:** $\hat{P}_{\text{peak},h} = \max(\mathrm{quantile}_{0.90}(P_m),\, \hat{P}_h)$.
+4. **Daily chance of rain (calibrated):** the chance of at least `1 mm` in the local day is a logistic function of the share of members wet that day and the cube root of their mean total, fitted on a year of station data (dev app; checked up to 5 days ahead). Shown in 5% steps between 5% and 95%. In the replay its Brier skill beat v0.1.1's maximum hourly PoP in every area.
+5. **Daily totals:** the median of the members' own full-day totals (members that cover only part of the day are left out), and the 90th percentile of those totals as the upper bound. Replay: rain amount error −5% to −24%.
+6. **Germany Radar Cross-Fade:** At hours `0` and `1`, live DWD 5-min radar replaces hour `0` and cross-fades `65% radar / 35% NWP` at hour `1`.
 
 ### 3.4 Wind Speed, Circular Vector Direction & Gusts
-* **Sustained Wind Speed:** Scalar weighted mean (preserves kinetic energy magnitude when directions vary).
+* **Sustained Wind Speed:** Scalar mean with the temperature weights (preserves kinetic energy magnitude when directions vary).
 * **Wind Direction:** Circular vector mean using weighted horizontal components:
   $$u = \sum_m w_m (-v_m \sin\theta_m), \quad v = \sum_m w_m (-v_m \cos\theta_m), \quad \hat{\theta} = (\mathrm{atan2}(-u, -v) + 360^\circ) \bmod 360^\circ$$
   Directional consistency $R = \frac{\sqrt{(\sum w_m \sin\theta_m)^2 + (\sum w_m \cos\theta_m)^2}}{\sum w_m}$. If $R < 0.60$ or $\hat{v} < 5\text{ km/h}$, wind direction is flagged **Variable**.
-* **Wind Gusts:** Weighted median of native-gust models (`windGustMedianKmh`) plus worst-case peak (`windGustPeakKmh`).
+* **Wind Gusts:** Median of native-gust models (`windGustMedianKmh`) plus their 90th percentile as the peak (`windGustPeakKmh`, maximum when fewer than four). The day's gust is the median of each member's own highest gust of the day.
 
-### 3.5 Bimodal Low Stratus / Fog Detector
-In Po Valley and German basin inversions, coarse models often predict `5%` clear skies while 1 km models predict `98%` stratus fog. Averaging them creates a nonsensical `50%` partly cloudy forecast. Whenever at least one model is `≤ 20%` and another is `≥ 80%`, Millibar sets `cloudBimodalFogRisk = true` and adopts the **highest-resolution (`min resolutionKm`)** model's cloud cover instead of averaging.
+### 3.5 Clouds, Radiation & Freezing Level
+Cloud cover, solar radiation and freezing level are the median of the members (dev app; replay: clouds and radiation better than v0.1.1's weighted mean in every area). When members split into `≤ 20%` and `≥ 80%` cloud (Po Valley and basin stratus), `cloudBimodalFogRisk` is still set and lowers the confidence score, but the value is no longer taken from the single highest-resolution model.
 
 ### 3.6 Wet-Bulb Snow Phase, Apparent Temp & Condition Synthesis
 * **Wet-Bulb Temperature ($T_w$):** Stull (2011) empirical formula from merged $(\hat{T}, \text{RH})$. Snow phase triggers when $T_w \le 0.8^\circ\text{C}$ or freezing level $\le z_{\text{city}} + 200\text{ m}$.
@@ -96,9 +94,9 @@ Open-Meteo queries pass `past_hours=24&timezone=auto&timeformat=unixtime`. `Weat
 
 ---
 
-## 4. On-Device 21-Day EWMA Self-Calibration Loop
+## 4. On-Device 21-Day EWMA Verification (Scorecard Only)
 
-Implemented across [`CalibrationEngine`](../app/src/main/java/com/millibar/app/domain/CalibrationEngine.kt) and [`WeatherRepository.runVerificationCycle`](../app/src/main/java/com/millibar/app/data/repository/WeatherRepository.kt):
+Since the accuracy port these per-place records only feed the Models tab scorecard; they no longer change the blend. Replayed over a year, the v0.1.1 single-station bias correction and weight multipliers below made forecasts worse at 17 of 23 stations (even with a station 7.6 km away), because one station's error is mostly its own. Local corrections now come only from pooled stations (section 3.1). Implemented across [`CalibrationEngine`](../app/src/main/java/com/millibar/app/domain/CalibrationEngine.kt) and [`WeatherRepository.runVerificationCycle`](../app/src/main/java/com/millibar/app/data/repository/WeatherRepository.kt):
 
 ### 4.1 Snapshot Capture & Verification
 * Every forecast refresh saves immutable `+24h` and `+48h` snapshots aligned to synoptic `00/06/12/18 UTC` hours.

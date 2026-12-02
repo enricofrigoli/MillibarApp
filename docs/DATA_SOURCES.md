@@ -4,16 +4,16 @@ Millibar communicates **directly** with public European meteorological, environm
 
 ---
 
-## 1. Core Keyless NWP, Ensemble, AQ & Terrain (Open-Meteo)
+## 1. Core Keyless NWP, AQ & Terrain (Open-Meteo)
 
 All Open-Meteo requests pass explicit `&elevation=<elevationM>` (where applicable) and `timeformat=unixtime`.
 
 | Purpose | Endpoint | Client | Key Parameters & Notes |
 | --- | --- | --- | --- |
-| Multi-model hourly NWP (10 days + past 24h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=...`, `past_hours=24`, `timezone=auto`, `elevation=...` |
+| Multi-model hourly NWP (10 days + past 24h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=...` (every name of every distinct model; twins merged per `ModelId`), `past_hours=24`, `timezone=auto`, `elevation=...` |
+| Model temperature at pooled stations | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient.fetchTemperatureAtStations` | One multi-location call per live refresh: the stations' own coordinates and heights, `temperature_2m`, `past_hours=4`, `forecast_hours=2` |
 | 15-minute hyper-short NWP (6h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `minutely_15=...`, `forecast_minutely_15=32`, `elevation=...` |
 | Past 24h / 72h analysis ground-truth | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=best_match`, `past_days=3`, `elevation=...` |
-| Multi-model ensemble spread (`p10`/`p90`/PoP) | `https://ensemble-api.open-meteo.com/v1/ensemble` | `OpenMeteoClient` | `models=icon_seamless,ecmwf_ifs025`, `elevation=...` |
 | Run-to-run evolution (`dProg/dt`) | `https://previous-runs-api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | Compares current vs. `previous_day1` (-24h) & `previous_day2` (-48h) |
 | Air Quality, UV & Pollen (Copernicus CAMS) | `https://air-quality-api.open-meteo.com/v1/air-quality` | `OpenMeteoClient` | `european_aqi`, `pm2_5`, `pm10`, `no2`, `ozone`, `dust`, `uv_index`, 6 pollens |
 | EUMETSAT Meteosat satellite radiation | `https://satellite-api.open-meteo.com/v1/archive` | `OpenMeteoClient` | `models=satellite_radiation_seamless`, `shortwave_radiation` |
@@ -24,13 +24,15 @@ All Open-Meteo requests pass explicit `&elevation=<elevationM>` (where applicabl
 
 ---
 
-## 2. National & Regional Weather Station Networks (`≤ 40 km`)
+## 2. National & Regional Weather Station Networks
 
-Every live station reading is filtered strictly to `distanceKm ≤ 40.0` and guarded by freshness thresholds.
+Stations shown in the app are filtered strictly to `distanceKm ≤ 40.0` and guarded by freshness thresholds. For the pooled current-error correction, official stations with a temperature, a known height and a reading `≤ 3 h` old are used out to `60 km` (12 nearest; at least 5 or no correction). A reading more than 9 °C from the median of five or more comparable neighbours is dropped, and the same station from two networks counts once.
 
 | Network / Region | Endpoints | Client | Freshness & Parsing Notes |
 | --- | --- | --- | --- |
 | **DWD Germany (Bright Sky)** | `https://api.brightsky.dev/current_weather`, `/weather`, `/sources`, `/alerts`, `/radar` | `BrightSkyClient` | Live SYNOP, 24h/72h historical SYNOP, MOSMIX 10-day statistical blend, DWD alerts, 5-min 1 km RADARCOMP RV (`46.0°–55.5°N, 4.5°–16.5°E`). |
+| **DWD temperature station list** | `https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/10_minutes/air_temperature/now/zehn_now_tu_Beschreibung_Stationen.txt` | `BrightSkyClient.fetchTemperatureStationsNear` | Fixed-width ISO-8859-1 list (~470 KB), cached in memory for 7 days; picks stations that really measure temperature (Bright Sky's `/sources` mostly returns rain gauges), then `current_weather?dwd_station_id=` for each. Pooling only. |
+| **MeteoHub (Agenzia ItaliaMeteo, IT)** | `https://meteohub.agenziaitaliameteo.it/api/observations` | `MeteoHubClient` | Regional civil-protection networks, `license:CCBY_COMPLIANT` only, latest 2 m temperature (`B12101`) of the last 3 h in a box around the place; values MeteoHub flags unreliable and MeteoNetwork volunteer stations are skipped. No heights in the feed: heights from a shipped Copernicus 30 m list (4,310 stations). Italy only; pooling only. |
 | **ARPA Lombardia (IT)** | `https://www.dati.lombardia.it/resource/nf78-nj6b.json` (metadata), `647i-nhxk.json` (live/recent) | `ItalianArpaClient` | Socrata Open Data API; sensor-grouped hourly/10-min observations including snow depth (`Altezza Neve`). |
 | **Meteo Alto Adige / Bolzano (IT)** | `https://mobility.api.opendatahub.com/v2/flat/MeteoStation` | `ItalianArpaClient` | Open Data Hub v2 (`limit=4500` for full multi-sensor time-series coverage across South Tyrol). |
 | **MeteoTrentino (IT)** | `https://dati.meteotrentino.it/service.asmx/listaStazioni`, `/ultimiDatiStazione` | `ItalianArpaClient` | Official Trentino XML station catalog & recent readings. |
@@ -38,7 +40,7 @@ Every live station reading is filtered strictly to `distanceKm ≤ 40.0` and gua
 | **ARPAV Veneto (IT)** | `https://www.arpa.veneto.it/api/risorse/data-meteo/xml/Ultime48ore.xml` | `ItalianArpaClient` | ~3.3 MB 48h XML parsed via **streaming XXE-hardened SAXParser** (`parseVenetoXmlStream`) — zero full-document String/DOM allocation. |
 | **MeteoSwiss SwissMetNet (CH)** | `https://data.geo.admin.ch/ch.meteoschweiz.messnetz-automatisch/...`, `VQHA80.csv`, `ogd-smn_<abbr>_h_recent.csv` | `AlpineStationsClient` | Live 10-min SMN readings + keyless 72h hourly recent CSVs for SQLite calibration & past-24h history. |
 | **GeoSphere Austria TAWES (AT)** | `https://dataset.api.hub.geosphere.at/v1/station/current/tawes-v1-10min`, `/metadata`, `/historical/tawes-v1-10min` | `AlpineStationsClient` | Live 10-min TAWES + 72h historical hourly aggregation for SQLite calibration & past-24h history. |
-| **NOAA AviationWeather METAR (EU)** | `https://aviationweather.gov/api/data/metar` | `MetarClient` | Requires valid `obsTime` within **≤ 4 hours**; co-located METARs within `1.2 km` of a national SYNOP/ARPA station are merged onto it. |
+| **NOAA AviationWeather METAR (EU)** | `https://aviationweather.gov/api/data/metar` | `MetarClient` | Requires valid `obsTime` within **≤ 4 hours**; co-located METARs within `5 km` and `50 m` of a national SYNOP/ARPA station are merged onto it. |
 
 ---
 
@@ -46,7 +48,7 @@ Every live station reading is filtered strictly to `distanceKm ≤ 40.0` and gua
 
 | Domain | Endpoints | Client | Robustness Guards |
 | --- | --- | --- | --- |
-| **EUMETNET MeteoAlarm CAP** | `https://feeds.meteoalarm.org/api/v1/warnings/feeds-<country>` | `MeteoAlarmClient` | NFD diacritic/hyphen normalization, bilingual exonym alias table (all 20 Italian regions + DACH/EU cities), expiration filtering, and CAP `altitude`/`ceiling` (ft → m) filtering against `location.elevationM`. |
+| **EUMETNET MeteoAlarm CAP** | `https://feeds.meteoalarm.org/api/v1/warnings/feeds-<country>` | `MeteoAlarmClient` | Where the feed gives an area's CAP `polygon`, the place is placed by point-in-polygon; otherwise NFD diacritic/hyphen normalization, bilingual exonym alias table (all 20 Italian regions + DACH/EU cities), expiration filtering, and CAP `altitude`/`ceiling` (ft → m) filtering against `location.elevationM`. |
 | **Euregio Avalanche Report** | `https://static.avalanche.report/bulletins/latest/EUREGIO_en_CAAMLv6.json` | `RegionalAlpineClient` | Covers Tyrol, South Tyrol, and Trentino (`55 km` southern border guard). |
 | **ARPAV Dolomiti / Prealpi** | `https://www.arpa.veneto.it/risorse/data-bollettini/nevevalanghe/bollettini/it/xml/dolomiti_nevevalanghe.xml` | `RegionalAlpineClient` | Parses `<data_emissione>` with a **6-day staleness guard** (suppresses leftover spring bulletins in summer), matches today's `<scadenza>` date block, and normalizes Italian altitude labels. |
 | **Lawinenwarndienst Bayern** | `https://static.lawinen-warnung.eu/bulletins/latest/DE-BY_en_CAAMLv6.json` (+ `.xml` fallback) | `RegionalAlpineClient` | Bavarian Alps EAWS danger ratings & highlights. |
@@ -84,7 +86,8 @@ Every live station reading is filtered strictly to `distanceKm ≤ 40.0` and gua
 
 | Source | License / Terms |
 | --- | --- |
-| Open-Meteo (NWP, Ensemble, AQ, Solar, DEM, Geocoding) | CC-BY 4.0 (Non-commercial free tier) |
+| Open-Meteo (NWP, AQ, Solar, DEM, Geocoding) | CC-BY 4.0 (Non-commercial free tier) |
+| Agenzia ItaliaMeteo MeteoHub (regional civil-protection networks) | CC-BY compliant data only (`license:CCBY_COMPLIANT`) |
 | DWD / Bright Sky | GeoNutzV / MIT |
 | MeteoSwiss OGD | Open Government Data Switzerland (Attribution required) |
 | GeoSphere Austria | CC-BY 4.0 |
