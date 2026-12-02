@@ -604,7 +604,7 @@ class WeatherRepository(
     }
 
     /**
-     * Merges co-located AIRPORT_METAR observations (within 1.2 km) onto the primary national
+     * Merges co-located AIRPORT_METAR observations (within 5 km and 50 m) onto the primary national
      * weather station (DWD SYNOP, MeteoSwiss, GeoSphere AT, Italian ARPA) so airports never appear twice.
      */
     private fun deduplicateColocatedStations(stations: List<LiveStationReading>): List<LiveStationReading> {
@@ -617,7 +617,9 @@ class WeatherRepository(
             if (!prim.kind.isOfficialReference) return@map prim
             val colocatedMetar = metars.firstOrNull { m ->
                 m.id !in consumedMetarIds &&
-                    CalibrationEngine.haversineKm(prim.lat, prim.lon, m.lat, m.lon) <= 1.2
+                    // The same airfield is often both; positions differ by up to a few km (Frankfurt: 3.5 km). Dev app rule: 5 km, 50 m.
+                    CalibrationEngine.haversineKm(prim.lat, prim.lon, m.lat, m.lon) <= 5.0 &&
+                        (prim.elevationM == null || m.elevationM == null || abs(prim.elevationM - m.elevationM) <= 50.0)
             } ?: return@map prim
             consumedMetarIds += colocatedMetar.id
             prim.copy(
@@ -765,7 +767,7 @@ class WeatherRepository(
                     it.temperatureC != null &&
                     it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM
             }
-            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, targetElevationM) }
+            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, targetElevationM, (System.currentTimeMillis() / 1000L - it.observedAtEpochSec) / 60.0) }
             ?: return null
         return CurrentObservation(
             sourceLabel = st.kind.badge,
@@ -856,6 +858,8 @@ class WeatherRepository(
                     adminRegion = location.adminRegion,
                     cityName = location.name,
                     elevationM = location.elevationM,
+                    lat = location.lat,
+                    lon = location.lon,
                 )
             }.getOrDefault(emptyList())
         }

@@ -192,21 +192,21 @@ object CalibrationEngine {
     }
 
     /**
-     * Elevation-aware station selection score (lower is better).
-     * Every 80 m of altitude difference adds 1 km of effective penalty so valley-floor stations
-     * are preferred over closer high-altitude mountain pass/ridge stations.
+     * Elevation-aware station selection score (lower is better), from the dev weather app: 100 m of height difference
+     * counts like 5 km of distance, and every minute of age beyond 20 like 100 m of distance, so a nearby reading that is an
+     * hour old still beats a fresh one from another valley. Height matters that much: in the dev app's test at 47 stations a
+     * neighbour more than 200 m higher or lower was almost never closer to the truth than the models, however near
+     * (Phase 0, 6c), and ranking by freshness first picked a station in another valley (Piancogno). v0.1.1 counted 80 m
+     * like 1 km. Stations of unknown height come last.
      */
     fun stationSelectionScore(
         distanceKm: Double,
         stationElevationM: Double?,
         targetElevationM: Double,
+        ageMinutes: Double = 0.0,
     ): Double {
-        val elevPenaltyKm = if (stationElevationM != null) {
-            abs(stationElevationM - targetElevationM) / 80.0
-        } else {
-            4.0
-        }
-        return distanceKm + elevPenaltyKm
+        val elevPenaltyKm = if (stationElevationM != null) abs(stationElevationM - targetElevationM) * 0.05 else 100.0
+        return distanceKm + elevPenaltyKm + max(0.0, ageMinutes - 20.0) * 0.1
     }
 
     /**

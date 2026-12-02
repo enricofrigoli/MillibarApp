@@ -63,13 +63,13 @@ object NowTelemetryEngine {
                     it.kind != LiveStationKind.AIRPORT_METAR &&
                     abs(nowEpochSec - it.observedAtEpochSec) <= 3 * 3600L
             }
-            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM) }
+            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM, (nowEpochSec - it.observedAtEpochSec) / 60.0) }
             ?: freshStations
                 .filter { it.kind.isOfficialReference && it.kind != LiveStationKind.AIRPORT_METAR }
-                .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM) }
+                .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM, (nowEpochSec - it.observedAtEpochSec) / 60.0) }
             ?: freshStations
                 .filter { it.kind == LiveStationKind.AIRPORT_METAR }
-                .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM) }
+                .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM, (nowEpochSec - it.observedAtEpochSec) / 60.0) }
             ?: freshStations
                 .firstOrNull { it.kind == LiveStationKind.CITIZEN_CLUSTER && it.sensorCount >= 3 }
 

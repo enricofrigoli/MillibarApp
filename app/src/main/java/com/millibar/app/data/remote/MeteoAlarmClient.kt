@@ -49,6 +49,8 @@ class MeteoAlarmClient(
         adminRegion: String,
         cityName: String,
         elevationM: Double = 0.0,
+        lat: Double? = null,
+        lon: Double? = null,
     ): List<WeatherAlert> = withContext(Dispatchers.IO) {
         val slug = countrySlugByCode[countryCode.uppercase()] ?: return@withContext emptyList()
         val url = "https://feeds.meteoalarm.org/api/v1/warnings/feeds-$slug"
@@ -70,6 +72,8 @@ class MeteoAlarmClient(
             cityName = cityName,
             elevationM = elevationM,
             nowSec = System.currentTimeMillis() / 1000L,
+            lat = lat,
+            lon = lon,
         )
     }
 
@@ -183,10 +187,36 @@ class MeteoAlarmClient(
             return out
         }
 
+        /** A CAP polygon: "lat,lon lat,lon ..." (ported from the dev app). */
+        fun capRing(text: String): DoubleArray? = text.trim().split(Regex("\\s+")).flatMap { it.split(',') }.mapNotNull { it.toDoubleOrNull() }
+            .takeIf { it.size >= 6 && it.size % 2 == 0 }?.toDoubleArray()
+
+        /** Even-odd rule over lat,lon rings: covers islands and holes alike. */
+        fun insideRings(rings: List<DoubleArray>, lat: Double, lon: Double): Boolean {
+            var odd = false
+            for (r in rings) {
+                var j = r.size - 2
+                for (i in r.indices step 2) {
+                    val yi = r[i]; val xi = r[i + 1]; val yj = r[j]; val xj = r[j + 1]
+                    if ((yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) odd = !odd
+                    j = i
+                }
+            }
+            return odd
+        }
+
+        private fun polygonsOf(areaObj: JsonObject): List<DoubleArray> = when (val p = areaObj["polygon"]) {
+            is kotlinx.serialization.json.JsonArray -> p.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let(::capRing) }
+            is kotlinx.serialization.json.JsonPrimitive -> listOfNotNull(p.contentOrNull?.let(::capRing))
+            else -> emptyList()
+        }
+
         fun matchesAreaObject(
             areaObj: JsonObject,
             searchTokens: Set<String>,
             elevationM: Double,
+            lat: Double? = null,
+            lon: Double? = null,
         ): Boolean {
             // CAP 1.2 altitude & ceiling are in feet above MSL
             val minAltFt = areaObj["altitude"]?.jsonPrimitive?.doubleOrNull
@@ -199,6 +229,11 @@ class MeteoAlarmClient(
                 val maxAltM = ceilingFt * 0.3048
                 if (elevationM - 350.0 > maxAltM) return false
             }
+
+            // Where the feed gives the area's outline (CH, NL, GB, Nordic and other feeds), the place is in it or not:
+            // names are only the fallback (dev app: areas placed by outline, NUTS code or region before any name).
+            val polygons = polygonsOf(areaObj)
+            if (polygons.isNotEmpty() && lat != null && lon != null) return insideRings(polygons, lat, lon)
 
             if (searchTokens.isEmpty()) return true
             val rawDesc = areaObj["areaDesc"]?.jsonPrimitive?.contentOrNull ?: return false
@@ -222,6 +257,8 @@ class MeteoAlarmClient(
             cityName: String,
             elevationM: Double,
             nowSec: Long,
+            lat: Double? = null,
+            lon: Double? = null,
         ): List<WeatherAlert> {
             val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
                 ?: return emptyList()
@@ -256,7 +293,7 @@ class MeteoAlarmClient(
                 val matches = if (areas.isEmpty()) {
                     searchTokens.isEmpty()
                 } else {
-                    areas.any { matchesAreaObject(it, searchTokens, elevationM) }
+                    areas.any { matchesAreaObject(it, searchTokens, elevationM, lat, lon) }
                 }
                 if (!matches) continue
 
