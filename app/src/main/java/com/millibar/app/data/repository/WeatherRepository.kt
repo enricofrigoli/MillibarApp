@@ -37,6 +37,7 @@ import com.millibar.app.domain.NowTelemetryEngine
 import com.millibar.app.domain.RegionResolver
 import com.millibar.app.domain.WeatherFusionEngine
 import com.millibar.app.domain.i18n.AppLanguagePref
+import com.millibar.app.domain.i18n.plural
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.model.ApiKeyTestResult
@@ -1481,22 +1482,22 @@ class WeatherRepository(
 
             tr(
                 buildString {
-                    append("Restored ${payload.locations.size} cities")
-                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} calibration records")
-                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} snapshots")
+                    append("Restored ${payload.locations.size} ${plural(payload.locations.size, "city", "cities")}")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} ${plural(payload.calibrationRows.size, "calibration record", "calibration records")}")
+                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} ${plural(payload.snapshotRows.size, "snapshot", "snapshots")}")
                     if (payload.includedApiKeys) append(" & API settings")
                     append(".")
                 },
                 buildString {
-                    append("${payload.locations.size} Orte")
-                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} Kalibrierungswerte")
-                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} Snapshots")
+                    append("${payload.locations.size} ${plural(payload.locations.size, "Ort", "Orte")}")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} ${plural(payload.calibrationRows.size, "Kalibrierungswert", "Kalibrierungswerte")}")
+                    if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} ${plural(payload.snapshotRows.size, "Snapshot", "Snapshots")}")
                     if (payload.includedApiKeys) append(" & API-Einstellungen")
                     append(" wiederhergestellt.")
                 },
                 buildString {
-                    append("Ripristinate ${payload.locations.size} località")
-                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} calibrazioni")
+                    append("${plural(payload.locations.size, "Ripristinata", "Ripristinate")} ${payload.locations.size} località")
+                    if (payload.calibrationRows.isNotEmpty()) append(", ${payload.calibrationRows.size} ${plural(payload.calibrationRows.size, "calibrazione", "calibrazioni")}")
                     if (payload.snapshotRows.isNotEmpty()) append(", ${payload.snapshotRows.size} snapshot")
                     if (payload.includedApiKeys) append(" e impostazioni API")
                     append(".")

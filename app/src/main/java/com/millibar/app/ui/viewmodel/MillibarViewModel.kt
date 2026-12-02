@@ -10,6 +10,7 @@ import com.millibar.app.data.repository.WeatherRepository
 import com.millibar.app.domain.i18n.AppLanguagePref
 import com.millibar.app.domain.i18n.I18n
 import com.millibar.app.domain.i18n.LangCode
+import com.millibar.app.domain.i18n.plural
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.ApiKeyTestResult
 import com.millibar.app.domain.model.AppUpdateInfo
@@ -569,9 +570,9 @@ class MillibarViewModel(
             val report = runCatching { repository.runVerificationCycle(id) }.getOrNull()
             val msg = if (report != null) {
                 tr(
-                    "Verified ${report.newlyVerifiedSnapshots} snapshots against ${report.groundTruthLabel} (${report.observationsStored}h obs saved, ${report.pendingSnapshots} pending).",
-                    "${report.newlyVerifiedSnapshots} Snapshots gegen ${report.groundTruthLabel} geprüft (${report.observationsStored}h Messwerte gespeichert, ${report.pendingSnapshots} ausstehend).",
-                    "Verificati ${report.newlyVerifiedSnapshots} snapshot con ${report.groundTruthLabel} (${report.observationsStored}h osservazioni salvate, ${report.pendingSnapshots} in attesa).",
+                    "Verified ${report.newlyVerifiedSnapshots} ${plural(report.newlyVerifiedSnapshots, "snapshot", "snapshots")} against ${report.groundTruthLabel} (${report.observationsStored}h obs saved, ${report.pendingSnapshots} pending).",
+                    "${report.newlyVerifiedSnapshots} ${plural(report.newlyVerifiedSnapshots, "Snapshot", "Snapshots")} gegen ${report.groundTruthLabel} geprüft (${report.observationsStored}h Messwerte gespeichert, ${report.pendingSnapshots} ausstehend).",
+                    "${plural(report.newlyVerifiedSnapshots, "Verificato", "Verificati")} ${report.newlyVerifiedSnapshots} snapshot con ${report.groundTruthLabel} (${report.observationsStored}h osservazioni salvate, ${report.pendingSnapshots} in attesa).",
                 )
             } else {
                 tr(

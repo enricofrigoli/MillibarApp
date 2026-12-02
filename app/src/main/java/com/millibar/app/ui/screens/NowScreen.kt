@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.millibar.app.data.remote.RadarMapClient
+import com.millibar.app.domain.i18n.plural
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.AirQualityNowSummary
 import com.millibar.app.domain.model.AlpineRegionalSummary
@@ -1237,9 +1238,9 @@ private fun AirQualityDeepCard(aqNow: AirQualityNowSummary) {
                 ) {
                     Text(
                         text = tr(
-                            "Modelled Background (CAMS 11 km) vs. Local Street (${aqNow.streetSensorCount} outdoor sensors)",
-                            "Hintergrundmodell (CAMS 11 km) vs. Straßenmessung (${aqNow.streetSensorCount} Sensoren)",
-                            "Fondo modellato (CAMS 11 km) vs. Sensori stradali (${aqNow.streetSensorCount} sensori esterni)",
+                            "Modelled Background (CAMS 11 km) vs. Local Street (${aqNow.streetSensorCount} ${plural(aqNow.streetSensorCount, "outdoor sensor", "outdoor sensors")})",
+                            "Hintergrundmodell (CAMS 11 km) vs. Straßenmessung (${aqNow.streetSensorCount} ${plural(aqNow.streetSensorCount, "Sensor", "Sensoren")})",
+                            "Fondo modellato (CAMS 11 km) vs. Sensori stradali (${aqNow.streetSensorCount} ${plural(aqNow.streetSensorCount, "sensore esterno", "sensori esterni")})",
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

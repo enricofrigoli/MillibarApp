@@ -65,4 +65,7 @@ fun tr(en: String, de: String, it: String): String = when (I18n.activeLang) {
     LangCode.EN -> en
 }
 
+/** The singular for exactly one, the plural otherwise: the rule English, German and Italian share ("1 city", "0 cities"). */
+fun plural(n: Int, one: String, other: String): String = if (n == 1) one else other
+
 val LocalLangCode = compositionLocalOf { LangCode.EN }

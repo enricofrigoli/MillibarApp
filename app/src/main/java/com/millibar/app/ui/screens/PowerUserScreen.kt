@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.millibar.app.domain.i18n.plural
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.ForecastTrendDirection
 import com.millibar.app.domain.model.FusedForecastBundle
@@ -358,8 +359,8 @@ fun PowerUserScreen(
                             )
                             Text(
                                 text = tr(
-                                    "${bundle.location.regionTag.label} · $pendingSnapshotsCount queued +24h/+48h snapshots",
-                                    "${bundle.location.regionTag.label} · $pendingSnapshotsCount gespeicherte +24h/+48h-Snapshots",
+                                    "${bundle.location.regionTag.label} · $pendingSnapshotsCount queued +24h/+48h ${plural(pendingSnapshotsCount, "snapshot", "snapshots")}",
+                                    "${bundle.location.regionTag.label} · $pendingSnapshotsCount ${plural(pendingSnapshotsCount, "gespeicherter +24h/+48h-Snapshot", "gespeicherte +24h/+48h-Snapshots")}",
                                     "${bundle.location.regionTag.label} · $pendingSnapshotsCount snapshot +24h/+48h in coda",
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
@@ -614,9 +615,9 @@ private fun GoogleBenchmarkCard(
                 } ?: "—"
                 Text(
                     text = tr(
-                        "Local SQLite Ground-Truth Score (${benchmark.verifiedSampleCount} verified samples): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
-                        "Lokale SQLite-Bewertung (${benchmark.verifiedSampleCount} Messpunkte): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
-                        "Punteggio reale SQLite (${benchmark.verifiedSampleCount} campioni verificati): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
+                        "Local SQLite Ground-Truth Score (${benchmark.verifiedSampleCount} ${plural(benchmark.verifiedSampleCount, "verified sample", "verified samples")}): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
+                        "Lokale SQLite-Bewertung (${benchmark.verifiedSampleCount} ${plural(benchmark.verifiedSampleCount, "Messpunkt", "Messpunkte")}): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
+                        "Punteggio reale SQLite (${benchmark.verifiedSampleCount} ${plural(benchmark.verifiedSampleCount, "campione verificato", "campioni verificati")}): Bias $biasStr · MAE ${"%.2f".format(benchmark.verifiedEwmaMae)}°C",
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = EmeraldOk,
