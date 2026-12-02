@@ -389,9 +389,9 @@ object MetricHelpCatalog {
         get() = MetricHelpTopic(
             title = tr("Confidence Band (P10–P90) & Valley Fog Splits", "Konfidenzband (P10–P90) & Nebel-Splits", "Fascia di confidenza (P10–P90) e divergenze"),
             summary = tr(
-                "Shaded ribbons show the 10th-to-90th percentile spread across independent European models plus DWD ICON-D2-EPS (2.2 km), ECMWF IFS, and ECMWF AIFS-ENS (AI) ensemble members.",
-                "Das schattierte Band zeigt die 10.-bis-90.-Perzentil-Spanne unabhängiger europäischer Modelle sowie der ICON-D2-EPS-, ECMWF-IFS- und AIFS-Ensembles.",
-                "La fascia ombreggiata mostra la dispersione tra il 10° e il 90° percentile dei modelli europei indipendenti e degli ensemble ICON-D2-EPS, ECMWF IFS e AIFS.",
+                "The shaded band is the range the temperature should stay inside 8 times out of 10 (10th to 90th percentile). Its width follows how far the independent models disagree, calibrated against one year of measurements at 60 European stations.",
+                "Das schattierte Band ist der Bereich, in dem die Temperatur in 8 von 10 Fällen bleiben sollte (10.- bis 90. Perzentil). Seine Breite folgt der Uneinigkeit der unabhängigen Modelle, kalibriert an einem Jahr Messungen von 60 europäischen Stationen.",
+                "La fascia ombreggiata è l'intervallo in cui la temperatura dovrebbe restare 8 volte su 10 (dal 10° al 90° percentile). La sua ampiezza segue il disaccordo tra i modelli indipendenti, calibrata su un anno di misure in 60 stazioni europee.",
             ),
             scaleGuide = listOf(
                 tr("Narrow ribbon: High physical predictability — all models agree.", "Schmales Band: Hohe Vorhersagbarkeit — alle Modelle stimmen überein.", "Fascia stretta: alta prevedibilità fisica — tutti i modelli concordano."),
@@ -401,15 +401,15 @@ object MetricHelpCatalog {
 
     val SELF_CALIBRATION: MetricHelpTopic
         get() = MetricHelpTopic(
-            title = tr("On-Device Self-Calibration (Day/Night EWMA)", "Lokale Selbstkalibrierung (Tag/Nacht-EWMA)", "Auto-calibrazione locale sul dispositivo (EWMA Giorno/Notte)"),
+            title = tr("On-Device Verification & Station Correction", "Lokale Verifikation & Stationskorrektur", "Verifica locale e correzione dalle stazioni"),
             summary = tr(
-                "Millibar saves +24h and +48h model predictions locally in SQLite and scores them once actual station observations arrive, tracking Daytime and Nighttime temperature biases separately.",
-                "Millibar speichert +24h- und +48h-Modellprognosen lokal in SQLite und bewertet sie anhand echter Stationsmessungen — getrennt nach Tag- und Nacht-Temperaturfehler.",
-                "Millibar salva localmente in SQLite le previsioni a +24h e +48h e le verifica quando arrivano le osservazioni reali, separando il bias diurno da quello notturno.",
+                "Millibar saves +24h and +48h model predictions locally in SQLite and scores them once actual station observations arrive, tracking Daytime and Nighttime temperature errors separately. These scores are for reference: they do not change the forecast.",
+                "Millibar speichert +24h- und +48h-Modellprognosen lokal in SQLite und bewertet sie anhand echter Stationsmessungen — getrennt nach Tag- und Nacht-Temperaturfehler. Diese Werte dienen dem Vergleich und ändern die Prognose nicht.",
+                "Millibar salva localmente in SQLite le previsioni a +24h e +48h e le verifica quando arrivano le osservazioni reali, separando l'errore diurno da quello notturno. Questi punteggi servono al confronto e non modificano la previsione.",
             ),
             scaleGuide = listOf(
-                tr("Day/Night 21-day EWMA Bias: Corrects daytime solar-heating errors separately from nighttime cold-air valley pooling.", "Tag/Nacht-21-Tage-EWMA-Bias: Korrigiert Fehler bei der Tageserwärmung getrennt von nächtlichen Kaltluftseen.", "Bias EWMA 21 giorni Giorno/Notte: corregge separatamente gli errori diurni da soleggiamento e il raffreddamento notturno nei fondovalle."),
-                tr("Inverse-MAE² Skill Weight: Automatically boosts the models with the lowest verified error at your exact location.", "Inverses MAE²-Gewicht: Erhöht automatisch das Gewicht der treffsichersten Modelle an deinem Ort.", "Peso inverso MAE²: premia automaticamente i modelli con il minor errore verificato nella tua località."),
+                tr("Model weights: measured against one year of station data across Europe and shipped with the app, so they are the same on every device.", "Modellgewichte: an einem Jahr Stationsdaten aus ganz Europa gemessen und mit der App ausgeliefert — auf jedem Gerät gleich.", "Pesi dei modelli: misurati su un anno di dati di stazioni in tutta Europa e inclusi nell'app, uguali su ogni dispositivo."),
+                tr("Station correction (switch): now and the next 12 hours are shifted by the current errors of at least 5 nearby stations, fading hour by hour. A single station is never used on its own.", "Stationskorrektur (Schalter): Jetzt und die nächsten 12 Stunden werden um die aktuellen Fehler von mindestens 5 Stationen in der Nähe verschoben, Stunde für Stunde schwächer. Eine einzelne Station allein wird nie verwendet.", "Correzione dalle stazioni (interruttore): ora e le prossime 12 ore vengono corrette con gli errori attuali di almeno 5 stazioni vicine, in misura decrescente ora dopo ora. Una singola stazione non viene mai usata da sola."),
             ),
         )
 

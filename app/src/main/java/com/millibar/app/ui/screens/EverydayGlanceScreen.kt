@@ -322,7 +322,8 @@ private fun HeroSummaryCard(
 
             Spacer(Modifier.height(14.dp))
 
-            // Station observation anchor badge (strictly <= 40 km, tappable to open Now telemetry)
+            // Nearest station's reading (strictly <= 40 km, tappable to open Now telemetry). Shown for reference only: the forecast is
+            // corrected from at least five stations together (CurrentAdjustment), never from this one alone.
             bundle.currentObservation?.let { obs ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -340,9 +341,9 @@ private fun HeroSummaryCard(
                     val distStr = obs.stationDistanceKm?.let { " (${"%.1f".format(it)} km)" } ?: ""
                     Text(
                         text = tr(
-                            "Anchored to ${obs.stationName}$distStr · ${"%.1f".format(obs.temperatureC)}°C obs →",
+                            "Station ${obs.stationName}$distStr · ${"%.1f".format(obs.temperatureC)}°C measured →",
                             "Station ${obs.stationName}$distStr · ${"%.1f".format(obs.temperatureC)}°C Messwert →",
-                            "Ancorato a ${obs.stationName}$distStr · ${"%.1f".format(obs.temperatureC)}°C oss. →",
+                            "Stazione ${obs.stationName}$distStr · ${"%.1f".format(obs.temperatureC)}°C misurati →",
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

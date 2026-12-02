@@ -380,22 +380,22 @@ fun PowerUserScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = tr("Apply Local Bias & Skill Calibration", "Lokale Bias- & Gewichtskalibrierung anwenden", "Applica correzione bias e pesi locali"),
+                                text = tr("Apply Nearby Station Correction", "Stationskorrektur aus der Umgebung anwenden", "Applica correzione dalle stazioni vicine"),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                             )
                             Text(
                                 text = if (applyCalibration) {
                                     tr(
-                                        "Using Day/Night 21-day EWMA bias correction & inverse-MAE² weights",
-                                        "Tag/Nacht-21-Tage-EWMA-Bias & inverse MAE²-Gewichtung aktiv",
-                                        "Correzione bias EWMA 21g Giorno/Notte e pesi inversi MAE² attivi",
+                                        "Shifting now and the next 12 h by the current errors of ≥ 5 stations within 60 km",
+                                        "Verschiebt jetzt und die nächsten 12 h um die aktuellen Fehler von ≥ 5 Stationen im 60-km-Umkreis",
+                                        "Corregge ora e le prossime 12 h con gli errori attuali di ≥ 5 stazioni entro 60 km",
                                     )
                                 } else {
                                     tr(
-                                        "Showing pure meteorological prior weights (raw models)",
-                                        "Zeigt reine meteorologische Basisgewichte (Rohmodelle)",
-                                        "Mostra i pesi meteorologici a priori (modelli grezzi)",
+                                        "Showing the measured model blend without station correction",
+                                        "Zeigt die gemessene Modellmischung ohne Stationskorrektur",
+                                        "Mostra la combinazione misurata dei modelli senza correzione dalle stazioni",
                                     )
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -505,7 +505,7 @@ fun PowerUserScreen(
         item(key = "attribution") {
             SurfaceCard(title = tr("Open Data Sources & Licenses", "Offene Datenquellen & Lizenzen", "Fonti dati aperte e licenze")) {
                 Text(
-                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME), KNMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Regional stations & avalanche bulletins via ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather & Rainbow.ai.",
+                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), ItaliaMeteo–ARPAE (ICON-2I), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME, ARPEGE), KNMI & DMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), UK Met Office (Global), Environment and Climate Change Canada (GEM), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Regional stations & avalanche bulletins via Agenzia ItaliaMeteo MeteoHub (CC-BY), ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather & Rainbow.ai.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

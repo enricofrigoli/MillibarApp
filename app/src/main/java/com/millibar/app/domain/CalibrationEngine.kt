@@ -8,28 +8,23 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Rolling 21-day EWMA self-calibration mathematics:
- * - Tracks per-city, per-model, per-variable bias and MAE/RMSE (with separate Day/Night temperature bias).
- * - Uses cold-start shrinkage (ramps from 0 -> 1 over 10 verified samples)
- *   so freshly added cities rely cleanly on meteorological priors.
- * - Computes clamped inverse-squared-MAE multipliers [0.35x .. 2.2x].
+ * Station and verification helpers:
+ * - Rolling 21-day EWMA scores per city, model and variable (bias, MAE, RMSE; separate Day/Night temperature records).
+ *   Since the accuracy port (Dec 2026) these feed the Models tab scorecard only. v0.1.1 also used them to correct the
+ *   forecast and reweight the models; that made temperature worse at 17 of 23 stations in the replay, and the code was
+ *   removed (a frozen copy lives in the test replay, replay/legacy).
+ * - Station choice by distance, height and age, and lapse-rate adjustment between heights.
  * - Estimates live vertical lapse rates (dT/dz) across Alpine stations to detect cold-air valley inversions.
  */
 object CalibrationEngine {
 
     const val EWMA_ALPHA = 0.09 // ~21-day effective window (2 / (21 + 1))
-    const val BIAS_DAMPING = 0.70
-    const val COLD_START_SAMPLES = 10.0
-    const val MIN_WEIGHT_MULTIPLIER = 0.35
-    const val MAX_WEIGHT_MULTIPLIER = 2.20
-    const val STANDARD_LAPSE_RATE_C_PER_M = 0.0065
     const val STANDARD_LAPSE_RATE_C_PER_100M = -0.65
 
     /** Stored in existing model_calibration.variable column with zero Room DB schema migration. */
@@ -86,95 +81,6 @@ object CalibrationEngine {
             ewmaRmseSq = (1.0 - alpha) * existing.ewmaRmseSq + alpha * sqError,
         )
     }
-
-    /** Shrinkage factor in [0, 1] controlling how strongly local calibration overrides priors. */
-    fun shrinkage(sampleCount: Int): Double =
-        min(1.0, max(0.0, sampleCount / COLD_START_SAMPLES))
-
-    /**
-     * Selects the diurnal (Day vs. Night) temperature calibration record when available,
-     * smoothly blending from the overall temperature record during the first 4 diurnal samples
-     * so valleys with daytime solar-heating vs. nighttime radiative-cooling bias calibrate separately.
-     */
-    fun selectDiurnalTempRecord(
-        overall: CalibrationRecord?,
-        dayRecord: CalibrationRecord?,
-        nightRecord: CalibrationRecord?,
-        isDay: Boolean,
-    ): CalibrationRecord? {
-        val diurnal = if (isDay) dayRecord else nightRecord
-        if (diurnal == null || diurnal.sampleCount <= 0) return overall
-        if (overall == null || overall.sampleCount <= 0 || diurnal.sampleCount >= 4) return diurnal
-
-        val w = (diurnal.sampleCount / 4.0).coerceIn(0.0, 1.0)
-        return CalibrationRecord(
-            modelId = diurnal.modelId,
-            variable = WeatherVariable.TEMPERATURE,
-            sampleCount = max(diurnal.sampleCount, overall.sampleCount),
-            ewmaBias = w * diurnal.ewmaBias + (1.0 - w) * overall.ewmaBias,
-            ewmaMae = w * diurnal.ewmaMae + (1.0 - w) * overall.ewmaMae,
-            ewmaRmseSq = w * diurnal.ewmaRmseSq + (1.0 - w) * overall.ewmaRmseSq,
-        )
-    }
-
-    /**
-     * Damped bias correction for continuous variables (temperature, dew point).
-     * Never corrects precipitation or wind gusts directly via additive offset.
-     */
-    fun applyBiasCorrection(
-        rawValue: Double,
-        variable: WeatherVariable,
-        record: CalibrationRecord?,
-    ): Double {
-        if (record == null || record.sampleCount == 0) return rawValue
-        if (variable != WeatherVariable.TEMPERATURE && variable != WeatherVariable.DEW_POINT) {
-            return rawValue
-        }
-        val lambda = shrinkage(record.sampleCount)
-        val clampedBias = record.ewmaBias.coerceIn(-4.5, 4.5)
-        return rawValue - BIAS_DAMPING * lambda * clampedBias
-    }
-
-    /**
-     * Computes weight multipliers relative to peer models for a given variable.
-     * A model with lower MAE than the peer average receives > 1.0x multiplier (up to 2.2x);
-     * a model with higher MAE receives < 1.0x (down to 0.35x).
-     */
-    fun computeWeightMultipliers(
-        records: Map<ModelId, CalibrationRecord>,
-        floorMae: Double = 0.5,
-    ): Map<ModelId, Double> {
-        val eligible = records.filterValues { it.sampleCount > 0 }
-        if (eligible.isEmpty()) return emptyMap()
-
-        val rawScores = eligible.mapValues { (_, rec) ->
-            val denom = max(rec.ewmaMae, floorMae)
-            1.0 / (denom * denom)
-        }
-        val meanScore = rawScores.values.average().coerceAtLeast(1e-6)
-
-        return eligible.mapValues { (modelId, rec) ->
-            val lambda = shrinkage(rec.sampleCount)
-            val relative = (rawScores.getValue(modelId) / meanScore)
-                .coerceIn(MIN_WEIGHT_MULTIPLIER, MAX_WEIGHT_MULTIPLIER)
-            // Smoothly interpolate from 1.0 (pure prior) to calibrated relative multiplier
-            1.0 + lambda * (relative - 1.0)
-        }
-    }
-
-    /**
-     * Adjusts a station temperature measurement to the user's elevation using standard lapse rate (-0.65°C/100m).
-     */
-    fun adjustTempForElevation(
-        tempC: Double,
-        sourceElevationM: Double,
-        targetElevationM: Double,
-    ): Double = adjustTempWithLapseRate(
-        tempC = tempC,
-        sourceElevationM = sourceElevationM,
-        targetElevationM = targetElevationM,
-        lapseRateCPer100m = STANDARD_LAPSE_RATE_C_PER_100M,
-    )
 
     /**
      * Adjusts temperature between elevations using a measured vertical lapse rate (dT/dz in °C per 100 m),

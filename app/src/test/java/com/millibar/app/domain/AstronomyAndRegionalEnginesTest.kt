@@ -323,38 +323,6 @@ class AstronomyAndRegionalEnginesTest {
     }
 
     @Test
-    fun diurnalTemperatureCalibrationSeparatesDayAndNightBiases() {
-        val overall = CalibrationEngine.CalibrationRecord(
-            modelId = ModelId.ECMWF_IFS,
-            variable = com.millibar.app.domain.model.WeatherVariable.TEMPERATURE,
-            sampleCount = 12,
-            ewmaBias = 0.0,
-            ewmaMae = 2.0,
-            ewmaRmseSq = 4.0,
-        )
-        // Daytime model is -2.0°C too cold; Nighttime model is +3.0°C too warm (classic valley cold-pool error)
-        val dayRec = overall.copy(sampleCount = 10, ewmaBias = -2.0)
-        val nightRec = overall.copy(sampleCount = 10, ewmaBias = 3.0)
-
-        val pickedDay = CalibrationEngine.selectDiurnalTempRecord(overall, dayRec, nightRec, isDay = true)
-        val pickedNight = CalibrationEngine.selectDiurnalTempRecord(overall, dayRec, nightRec, isDay = false)
-
-        val correctedDay = CalibrationEngine.applyBiasCorrection(
-            rawValue = 10.0,
-            variable = com.millibar.app.domain.model.WeatherVariable.TEMPERATURE,
-            record = pickedDay,
-        )
-        val correctedNight = CalibrationEngine.applyBiasCorrection(
-            rawValue = 10.0,
-            variable = com.millibar.app.domain.model.WeatherVariable.TEMPERATURE,
-            record = pickedNight,
-        )
-        // Daytime raw 10°C gets warmed (+1.4°C); Nighttime raw 10°C gets cooled (-2.1°C)
-        assertEquals(11.4, correctedDay, 0.05)
-        assertEquals(7.9, correctedNight, 0.05)
-    }
-
-    @Test
     fun terrainHorizonDelaysSunriseAndAdvancesSunsetInSteepAlpineValley() {
         val novEpoch = LocalDateTime.of(2026, 11, 29, 12, 0).atZone(munichZone).toEpochSecond()
         // Steep 18° mountain walls around an alpine valley (24 compass rays every 15°)
