@@ -21,6 +21,7 @@ import com.millibar.app.data.remote.GitHubUpdateClient
 import com.millibar.app.data.remote.GoogleWeatherClient
 import com.millibar.app.data.remote.ItalianArpaClient
 import com.millibar.app.data.remote.MetarClient
+import com.millibar.app.data.remote.MeteoHubClient
 import com.millibar.app.data.remote.MeteoAlarmClient
 import com.millibar.app.data.remote.OfficialAirQualityClient
 import com.millibar.app.data.remote.OpenMeteoClient
@@ -104,6 +105,8 @@ class WeatherRepository(
     private val json: Json,
     private val gitHubUpdateClient: GitHubUpdateClient? = null,
     private val onBackgroundSyncChanged: ((Boolean) -> Unit)? = null,
+    /** Italian civil-protection stations, only for pooling the stations' current errors. */
+    private val meteoHub: MeteoHubClient? = null,
 ) {
     private val cacheTtlSec = 25 * 60L // 25 minutes for NWP forecast grids
     private val liveTelemetryTtlSec = 15 * 60L // 15 minutes for live stations & street AQ
@@ -440,6 +443,12 @@ class WeatherRepository(
                 .getOrDefault(emptyList())
             else emptyList()
         }
+        // MeteoHub's civil-protection networks give central and southern Italy stations to pool (not shown in the Now tab).
+        val meteoHubDef = async {
+            if (isItaly && meteoHub != null) runCatching { meteoHub.fetchLatestTemperatures(location.lat, location.lon, StationErrors.POOL_KM, nowSec) }
+                .getOrDefault(emptyList())
+            else emptyList()
+        }
         // More DWD stations, out to 60 km, only for pooling the stations' current errors (not shown in the Now tab).
         val dwdPoolDef = async {
             if (isGermany) runCatching {
@@ -540,7 +549,7 @@ class WeatherRepository(
         val stations = deduplicateColocatedStations(rawStations)
 
         // Current errors of the stations around, each against the models at its own spot (dev app Phase 0, 6c).
-        val poolCandidates = StationErrors.candidates(fetchedStations + dwdPoolDef.await(), nowSec)
+        val poolCandidates = StationErrors.candidates(fetchedStations + dwdPoolDef.await() + meteoHubDef.await(), nowSec)
         val currentErrorSamples = if (poolCandidates.size < Anchoring.MINIMUM_STATIONS) emptyList() else runCatching {
             val temps = openMeteo.fetchTemperatureAtStations(poolCandidates.map { Triple(it.lat, it.lon, it.elevationM!!) }, StationErrors.models)
             poolCandidates.zip(temps).mapNotNull { (st, perModel) -> StationErrors.sample(st, perModel) }

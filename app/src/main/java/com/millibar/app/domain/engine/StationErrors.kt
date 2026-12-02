@@ -23,13 +23,45 @@ object StationErrors {
             it.kind.isOfficialReference && it.temperatureC != null && it.elevationM != null && it.distanceKm <= POOL_KM &&
                 it.observedAtEpochSec <= nowEpochSec + 600 && nowEpochSec - it.observedAtEpochSec <= MAX_AGE_SEC
         }.distinctBy { it.id }
+        fun site(r: LiveStationReading) = Site(r.id, r.lat, r.lon, r.elevationM!!)
         // An airport within 5 km and 50 m of a national station is the same air (Frankfurt's DWD station is 3.5 km from the airport point).
         val national = fresh.filter { it.kind != LiveStationKind.AIRPORT_METAR }
-        return fresh.filter { a ->
+        val noAirportTwins = fresh.filter { a ->
             a.kind != LiveStationKind.AIRPORT_METAR || national.none { n ->
-                Anchoring.km(Site(a.id, a.lat, a.lon, a.elevationM!!), Site(n.id, n.lat, n.lon, n.elevationM!!)) <= 5.0 && kotlin.math.abs(n.elevationM - a.elevationM) <= 50.0
+                Anchoring.km(site(a), site(n)) <= 5.0 && kotlin.math.abs(n.elevationM!! - a.elevationM!!) <= 50.0
             }
-        }.sortedBy { it.distanceKm }.take(MOST)
+        }
+        // The same physical station from two networks (an ARPA feed and its MeteoHub copy) must not count twice.
+        val unique = ArrayList<LiveStationReading>()
+        for (r in noAirportTwins) if (unique.none { u -> Anchoring.km(site(u), site(r)) <= 0.3 && kotlin.math.abs(u.elevationM!! - r.elevationM!!) <= 30.0 }) unique += r
+        return dropGrossErrors(unique).sortedBy { it.distanceKm }.take(MOST)
+    }
+
+    private const val LAPSE_PER_M = 0.0065
+    private const val NEIGHBOUR_KM = 60.0
+    private const val NEIGHBOUR_HEIGHT = 150.0
+    private const val NEIGHBOURS_USED = 8
+
+    /** A single reading this far from its neighbours happened in fewer than 1 of 10,000 cases at healthy stations (dev app 7.2). */
+    const val GROSS_ERROR_C = 9.0
+
+    /**
+     * The dev app's station check that needs no history (TrustService.outliersNow): a reading more than 9° from the median
+     * of at least five comparable neighbours (within 60 km and 150 m, reported within 45 minutes, moved to the station's
+     * height with a standard lapse rate) is dropped. The checks that need a station's past (stuck sensor, sudden step,
+     * overheating in the sun, wrong clock) need an on-device archive that Millibar does not keep.
+     */
+    fun dropGrossErrors(stations: List<LiveStationReading>): List<LiveStationReading> = stations.filter { s ->
+        val n = stations.filter { o ->
+            o.id != s.id && kotlin.math.abs(o.elevationM!! - s.elevationM!!) <= NEIGHBOUR_HEIGHT &&
+                Anchoring.km(Site(s.id, s.lat, s.lon, s.elevationM), Site(o.id, o.lat, o.lon, o.elevationM)) in 0.1..NEIGHBOUR_KM &&
+                kotlin.math.abs(o.observedAtEpochSec - s.observedAtEpochSec) <= 45 * 60
+        }.sortedBy { Anchoring.km(Site(s.id, s.lat, s.lon, s.elevationM!!), Site(it.id, it.lat, it.lon, it.elevationM!!)) + kotlin.math.abs(it.elevationM!! - s.elevationM) * 0.05 }
+            .take(NEIGHBOURS_USED)
+        if (n.size < Anchoring.MINIMUM_STATIONS) return@filter true
+        val moved = n.map { it.temperatureC!! + LAPSE_PER_M * (it.elevationM!! - s.elevationM!!) }.sorted()
+        val median = if (moved.size % 2 == 1) moved[moved.size / 2] else (moved[moved.size / 2 - 1] + moved[moved.size / 2]) / 2
+        kotlin.math.abs(s.temperatureC!! - median) <= GROSS_ERROR_C
     }
 
     /** The models whose values the samples need: those with shipped figures (ICON-CH1 joins ICON-CH2's vote). */

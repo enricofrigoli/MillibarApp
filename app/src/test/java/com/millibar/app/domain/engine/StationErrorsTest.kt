@@ -69,3 +69,36 @@ class StationErrorsTest {
         assertTrue(abs(WeatherFusionEngine.fuse(loc, base, models, currentSamples = samples.take(4)).hourly[0].tempC - plain.hourly[0].tempC) < 1e-9)
     }
 }
+
+class StationChecksTest {
+    private val now = 1_780_002_000L
+    private fun st(id: String, lat: Double, t: Double, kind: LiveStationKind = LiveStationKind.ITALIAN_ARPA, elev: Double = 200.0) =
+        LiveStationReading(id, id, kind, lat, 10.0, elev, (lat - 45.0) * 111.0, now - 900, temperatureC = t)
+
+    @Test
+    fun aReadingFarFromItsNeighboursIsDropped() {
+        val ok = (0 until 6).map { st("s$it", 45.0 + it * 0.05, 8.0 + it * 0.2) }
+        val broken = st("broken", 45.12, 25.0)
+        val kept = StationErrors.dropGrossErrors(ok + broken).map { it.id }
+        assertEquals(ok.map { it.id }, kept)
+        // With fewer than five neighbours nothing can be judged.
+        assertEquals(4, StationErrors.dropGrossErrors(ok.take(3) + broken).size)
+    }
+
+    @Test
+    fun theSameStationFromTwoNetworksCountsOnce() {
+        val arpa = st("arpa", 45.10, 8.0)
+        val copy = st("mh_copy", 45.1005, 8.1)
+        val c = StationErrors.candidates(listOf(arpa, copy, st("other", 45.3, 7.0)), now)
+        assertEquals(listOf("arpa", "other"), c.map { it.id })
+    }
+
+    @Test
+    fun meteoHubFixtureGivesOfficialStationsWithHeights() {
+        val body = javaClass.getResource("/fixtures/meteohub_box.json")!!.readText()
+        val r = com.millibar.app.data.remote.MeteoHubClient.parseLatest(body, kotlinx.serialization.json.Json { ignoreUnknownKeys = true }, 45.92, 10.22)
+        assertTrue(r.isNotEmpty())
+        assertTrue(r.none { it.id.startsWith("mh_mnw") })
+        assertTrue(r.all { it.temperatureC!! in -40.0..45.0 && it.elevationM != null })
+    }
+}

@@ -33,3 +33,21 @@ class LiveCurrentErrorsTest {
         assertTrue(r.stations >= 5 && kotlin.math.abs(r.shift) < 5.0)
     }
 }
+
+class LiveMeteoHubTest {
+    @Test
+    fun teramoGetsPooledCurrentErrorsFromMeteoHub() = runBlocking {
+        assumeTrue(System.getProperty("live") == "true")
+        val http = OkHttpClient.Builder().readTimeout(90, TimeUnit.SECONDS).build()
+        val json = Json { ignoreUnknownKeys = true }
+        val now = System.currentTimeMillis() / 1000
+        val stations = com.millibar.app.data.remote.MeteoHubClient(http, json).fetchLatestTemperatures(42.66, 13.70, 60.0, now)
+        val c = StationErrors.candidates(stations, now)
+        println("MeteoHub stations ${stations.size}, candidates: " + c.joinToString { "${it.name} ${"%.0f".format(it.distanceKm)} km ${"%.1f".format(it.temperatureC)}° ${it.elevationM?.toInt()} m" })
+        val temps = OpenMeteoClient(http, json).fetchTemperatureAtStations(c.map { Triple(it.lat, it.lon, it.elevationM!!) }, StationErrors.models)
+        val samples = c.zip(temps).mapNotNull { (st, per) -> StationErrors.sample(st, per) }
+        val r = CurrentAdjustment.shift(Site("place", 42.66, 13.70, 265.0), StationErrors.toEngine(samples), now)
+        println("Teramo shift ${"%.2f".format(r.shift)} from ${r.stations} stations")
+        assertTrue(samples.size >= 5 && r.stations >= 5)
+    }
+}
