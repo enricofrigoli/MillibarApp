@@ -229,6 +229,7 @@ object NowTelemetryEngine {
             referenceStationElevDeltaM = refElevDeltaM,
             dpcRadar = liveTelemetry?.dpcRadar,
             stationHistoryOfferMb = liveTelemetry?.stationHistoryOfferMb,
+            stationOverview = liveTelemetry?.stationOverview,
         )
     }
 

@@ -19,29 +19,57 @@ object StationErrors {
     const val MOST = 12
     private const val MAX_AGE_SEC = 3 * 3600L
 
+    /** Why a station is or is not among the pooled stations (shown in the Models tab's station overview). */
+    enum class PoolStatus { PICKED, NOT_OFFICIAL, NO_TEMPERATURE, NO_HEIGHT, TOO_FAR, SUSPECT, TOO_OLD, AIRPORT_TWIN, NETWORK_TWIN, GROSS_ERROR, BEYOND_NEAREST }
+
     /**
      * Official stations with a fresh temperature and a known height, nearest first, airports next to a national station
      * dropped, and stations the on-device checks hold under suspicion ([trust], keyed by station id) left out.
      */
-    fun candidates(stations: List<LiveStationReading>, nowEpochSec: Long, trust: TrustBook = TrustBook.EMPTY): List<LiveStationReading> {
-        val fresh = stations.filter {
-            it.kind.isOfficialReference && it.temperatureC != null && it.elevationM != null && it.distanceKm <= POOL_KM &&
-                !trust.suspect(it.id, TrustVariable.TEMPERATURE) &&
-                it.observedAtEpochSec <= nowEpochSec + 600 && nowEpochSec - it.observedAtEpochSec <= MAX_AGE_SEC
-        }.distinctBy { it.id }
+    fun candidates(stations: List<LiveStationReading>, nowEpochSec: Long, trust: TrustBook = TrustBook.EMPTY): List<LiveStationReading> =
+        assess(stations, nowEpochSec, trust).first
+
+    /** [candidates], and for every station id the reason it was or was not picked. */
+    fun assess(stations: List<LiveStationReading>, nowEpochSec: Long, trust: TrustBook = TrustBook.EMPTY): Pair<List<LiveStationReading>, Map<String, PoolStatus>> {
+        val status = LinkedHashMap<String, PoolStatus>()
+        fun usable(it: LiveStationReading) = it.kind.isOfficialReference && it.temperatureC != null && it.elevationM != null && it.distanceKm <= POOL_KM &&
+            !trust.suspect(it.id, TrustVariable.TEMPERATURE) &&
+            it.observedAtEpochSec <= nowEpochSec + 600 && nowEpochSec - it.observedAtEpochSec <= MAX_AGE_SEC
+        val fresh = stations.filter(::usable).distinctBy { it.id }
+        val freshIds = fresh.map { it.id }.toSet()
+        for (it in stations) if (it.id !in freshIds && it.id !in status) status[it.id] = when {
+            !it.kind.isOfficialReference -> PoolStatus.NOT_OFFICIAL
+            it.temperatureC == null -> PoolStatus.NO_TEMPERATURE
+            it.elevationM == null -> PoolStatus.NO_HEIGHT
+            it.distanceKm > POOL_KM -> PoolStatus.TOO_FAR
+            trust.suspect(it.id, TrustVariable.TEMPERATURE) -> PoolStatus.SUSPECT
+            else -> PoolStatus.TOO_OLD
+        }
         fun site(r: LiveStationReading) = Site(r.id, r.lat, r.lon, r.elevationM!!)
         // An airport within 5 km and 50 m of a national station is the same air (Frankfurt's DWD station is 3.5 km from the airport point).
         val national = fresh.filter { it.kind != LiveStationKind.AIRPORT_METAR }
         val noAirportTwins = fresh.filter { a ->
-            a.kind != LiveStationKind.AIRPORT_METAR || national.none { n ->
+            val twin = a.kind == LiveStationKind.AIRPORT_METAR && national.any { n ->
                 Anchoring.km(site(a), site(n)) <= 5.0 && kotlin.math.abs(n.elevationM!! - a.elevationM!!) <= 50.0
             }
+            if (twin) status[a.id] = PoolStatus.AIRPORT_TWIN
+            !twin
         }
         // The same physical station from two networks (an ARPA feed and its MeteoHub copy) must not count twice. Live check
         // (Bergamo, Torino, 2 Dec 2026): copies sit within 0.2 km, heights differ by up to 28 m (MeteoHub's come from terrain).
         val unique = ArrayList<LiveStationReading>()
-        for (r in noAirportTwins) if (unique.none { u -> Anchoring.km(site(u), site(r)) <= 0.3 && kotlin.math.abs(u.elevationM!! - r.elevationM!!) <= 50.0 }) unique += r
-        return dropGrossErrors(unique).sortedBy { it.distanceKm }.take(MOST)
+        for (r in noAirportTwins) {
+            if (unique.none { u -> Anchoring.km(site(u), site(r)) <= 0.3 && kotlin.math.abs(u.elevationM!! - r.elevationM!!) <= 50.0 }) unique += r
+            else status[r.id] = PoolStatus.NETWORK_TWIN
+        }
+        val sound = dropGrossErrors(unique)
+        val soundIds = sound.map { it.id }.toSet()
+        unique.filter { it.id !in soundIds }.forEach { status[it.id] = PoolStatus.GROSS_ERROR }
+        val sorted = sound.sortedBy { it.distanceKm }
+        val picked = sorted.take(MOST)
+        picked.forEach { status[it.id] = PoolStatus.PICKED }
+        sorted.drop(MOST).forEach { status[it.id] = PoolStatus.BEYOND_NEAREST }
+        return picked to status
     }
 
     private const val LAPSE_PER_M = 0.0065

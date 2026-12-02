@@ -4,7 +4,7 @@
 
 Rather than trusting a single black-box commercial API or proxying your coordinates through a third-party server, Millibar queries **independent European numerical weather prediction (NWP) models**, national meteorological station networks, Doppler radar composites, satellite radiation archives, and official CAP warning feeds **directly from your phone**, fuses them with variable-specific meteorology, and **learns local model bias and skill on-device in SQLite**.
 
-* **Current version:** `v0.2.0` (early preview, `0.x` series) — download APKs from [GitHub Releases](https://github.com/enricofrigoli/MillibarApp/releases).
+* **Current version:** `v0.2.1` (early preview, `0.x` series) — download APKs from [GitHub Releases](https://github.com/enricofrigoli/MillibarApp/releases).
 * **Languages:** 🇬🇧 English · 🇩🇪 Deutsch · 🇮🇹 Italiano — follows your device language automatically, or pick one live in **Settings → App Language** (also localizes city search, MeteoAlarm CAP warnings, and Euregio/Bavaria avalanche bulletins where available).
 * **Built-in update checker:** Millibar can query the public GitHub Releases API of [`enricofrigoli/MillibarApp`](https://github.com/enricofrigoli/MillibarApp) (at most once every 24 h on app open, or manually via **Settings → App Updates → Check now**) and shows a dismissible banner when a newer version exists. Tapping it opens the APK / release page in your browser — no extra permissions, no self-installing, and the auto-check can be switched off.
 
@@ -59,6 +59,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 * **Run-to-Run Forecast Evolution (`dProg/dt`):** Overlays Current vs. `-24h` and `-48h` runs (anchored to Millibar consensus with automatic local SQLite snapshot fallback offline).
 * **Model Disagreement Highlights:** Automatically surfaces the largest 72h precipitation, temperature, wind gust, and bimodal low-stratus/fog splits.
 * **On-Device SQLite Verification Loop:** Displays per-variable model weights (measured, shipped with the app), EWMA bias, MAE, and verified sample count `N` against your ground-truth station; toggle the pooled station correction on/off; pick custom regional ARPA or SYNOP ground-truth stations; run manual verification or reset history per city.
+* **Stations and What They Do:** a map and list of every station around the place, coloured by its part: correcting the forecast (sized by its share of the pooled correction), standing for your place (past-24h chart, model-vs-station card), under suspicion, or not used now with the reason (stale, duplicate, street sensor, beyond the 12 nearest…). MeteoNetwork volunteer stations are shown for information only. Built from what each refresh already fetches; the Now tab links to it.
 
 ---
 

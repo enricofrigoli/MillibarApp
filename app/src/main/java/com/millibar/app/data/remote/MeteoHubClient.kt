@@ -46,6 +46,15 @@ class MeteoHubClient(
      * them anyway (about 130 kB around Bologna), so Italian stations gather history from normal use without more downloads.
      */
     suspend fun fetchLatestWithHours(lat: Double, lon: Double, radiusKm: Double = 60.0, nowEpochSec: Long = System.currentTimeMillis() / 1000L): Pair<List<LiveStationReading>, StationHours> =
+        fetchLive(lat, lon, radiusKm, nowEpochSec).let { it.stations to it.hours }
+
+    /**
+     * The live reply in full: official stations (pooled), their hours (archived), and the MeteoNetwork volunteer stations
+     * the same reply holds, which Millibar does not use but lists in the Models tab's station overview.
+     */
+    data class Live(val stations: List<LiveStationReading>, val hours: StationHours, val volunteers: List<LiveStationReading>)
+
+    suspend fun fetchLive(lat: Double, lon: Double, radiusKm: Double = 60.0, nowEpochSec: Long = System.currentTimeMillis() / 1000L): Live =
         withContext(Dispatchers.IO) {
             val halfLat = radiusKm / 111.2
             val halfLon = halfLat / kotlin.math.cos(Math.toRadians(lat))
@@ -59,9 +68,13 @@ class MeteoHubClient(
                 .build()
             val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
             val body = runCatching { httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null } }.getOrNull()
-                ?: return@withContext emptyList<LiveStationReading>() to emptyMap()
+                ?: return@withContext Live(emptyList(), emptyMap(), emptyList())
             val hours = runCatching { parseArchive(body, json, lat, lon, radiusKm).second }.getOrDefault(emptyMap())
-            parseLatest(body, json, lat, lon).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm } to hours
+            Live(
+                parseLatest(body, json, lat, lon).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm },
+                hours,
+                parseLatest(body, json, lat, lon, volunteers = true).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm },
+            )
         }
 
     /**
@@ -111,6 +124,7 @@ class MeteoHubClient(
                 if (CalibrationEngine.haversineKm(lat, lon, sLat, sLon) > radiusKm) continue
                 val details = (st["details"] as? JsonArray).orEmpty().map { it.jsonObject }
                 val height = details.firstOrNull { it["var"]?.jsonPrimitive?.contentOrNull == "B07030" }?.get("val")?.jsonPrimitive?.doubleOrNull ?: heightOf(sLat, sLon)
+                val stationName = details.firstOrNull { it["var"]?.jsonPrimitive?.contentOrNull == "B01019" }?.get("val")?.jsonPrimitive?.contentOrNull ?: net
                 val key = "mh_${net}_${sLat}_$sLon"
                 val t = ArrayList<Pair<Long, Double>>(); val rain = ArrayList<Triple<Long, Long, Double>>(); val rad = ArrayList<Triple<Long, Long, Double>>()
                 for (p in (e.jsonObject["prod"] as? JsonArray).orEmpty().map { it.jsonObject }) {
@@ -135,7 +149,7 @@ class MeteoHubClient(
                 hourlyFromSpans(rain, sum = true).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
                 hourlyFromSpans(rad, sum = false).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
                 if (byVar.isEmpty()) continue
-                stations += TrustStation(key, sLat, sLon, height)
+                stations += TrustStation(key, sLat, sLon, height, stationName)
                 hours[key] = byVar
             }
             return stations to hours
@@ -162,12 +176,13 @@ class MeteoHubClient(
         fun heightOf(lat: Double, lon: Double): Double? = heights[lat to lon]
 
         /** One reading per official station: its latest 2 m temperature that MeteoHub marks reliable. */
-        fun parseLatest(body: String, json: Json, lat: Double, lon: Double): List<LiveStationReading> {
+        /** [volunteers]: the MeteoNetwork stations instead of the official ones. */
+        fun parseLatest(body: String, json: Json, lat: Double, lon: Double, volunteers: Boolean = false): List<LiveStationReading> {
             val data = runCatching { json.parseToJsonElement(body).jsonObject["data"]?.jsonArray }.getOrNull() ?: return emptyList()
             return data.mapNotNull { e ->
                 val st = e.jsonObject["stat"]?.jsonObject ?: return@mapNotNull null
                 val net = st["net"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                if (net == "mnw") return@mapNotNull null
+                if ((net == "mnw") != volunteers) return@mapNotNull null
                 val sLat = st["lat"]?.jsonPrimitive?.double ?: return@mapNotNull null
                 val sLon = st["lon"]?.jsonPrimitive?.double ?: return@mapNotNull null
                 val details = (st["details"] as? JsonArray).orEmpty().map { it.jsonObject }
@@ -191,7 +206,7 @@ class MeteoHubClient(
                 LiveStationReading(
                     id = "mh_${net}_${sLat}_$sLon",
                     name = name,
-                    kind = LiveStationKind.ITALIAN_ARPA,
+                    kind = if (volunteers) LiveStationKind.CITIZEN_CLUSTER else LiveStationKind.ITALIAN_ARPA,
                     lat = sLat,
                     lon = sLon,
                     elevationM = height,

@@ -40,7 +40,7 @@ data class Rating(val level: TrustLevel, val evidence: List<Evidence>, val neigh
 
 /** A station for the checks. [key] is stable across refreshes (network and id), see StationArchive. */
 @Serializable
-data class TrustStation(val key: String, val lat: Double, val lon: Double, val elevationM: Double?) {
+data class TrustStation(val key: String, val lat: Double, val lon: Double, val elevationM: Double?, val name: String? = null) {
     fun metresTo(o: TrustStation) = CalibrationEngine.haversineKm(lat, lon, o.lat, o.lon) * 1000.0
 }
 

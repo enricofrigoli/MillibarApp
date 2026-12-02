@@ -3,6 +3,9 @@ package com.millibar.app.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -554,6 +557,8 @@ private fun SlippyRadarCanvas(
     radarMapClient: RadarMapClient,
     showStationLabels: Boolean = false,
     modifier: Modifier = Modifier,
+    pins: List<MapPin>? = null,
+    selectedPinId: String? = null,
 ) {
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var tileRevision by remember { mutableIntStateOf(0) }
@@ -689,8 +694,25 @@ private fun SlippyRadarCanvas(
                 }
             }
 
+            // 2a. Coloured pins (the Models tab's station overview), the selected one ringed
+            pins?.forEach { pin ->
+                val (sx, sy) = RadarMapClient.latLonToGlobalPixel(pin.lat, pin.lon, zoom)
+                val px = (sx - topLeftX).toFloat()
+                val py = (sy - topLeftY).toFloat()
+                if (px in -30f..(size.width + 30f) && py in -30f..(size.height + 30f)) {
+                    val c = Offset(px, py)
+                    if (pin.id == selectedPinId) drawCircle(color = Color.White, radius = pin.radiusPx + 9f, center = c, style = Stroke(width = 3f))
+                    drawCircle(color = Color(0xCC0F172A), radius = pin.radiusPx + 3.5f, center = c)
+                    if (pin.hollow) {
+                        drawCircle(color = pin.color, radius = pin.radiusPx - 1f, center = c, style = Stroke(width = 2.5f))
+                    } else {
+                        drawCircle(color = pin.color, radius = pin.radiusPx, center = c)
+                    }
+                }
+            }
+
             // 2. Plot live <= 40 km stations
-            nearbyStations.forEach { st ->
+            if (pins == null) nearbyStations.forEach { st ->
                 val (sx, sy) = RadarMapClient.latLonToGlobalPixel(st.lat, st.lon, zoom)
                 val px = (sx - topLeftX).toFloat()
                 val py = (sy - topLeftY).toFloat()
@@ -792,5 +814,76 @@ private fun RadarDbzLegendBar() {
             Text(tr("Heavy", "Stark", "Forte"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(tr("Hail / Severe", "Hagel / Unwetter", "Grandine / Nubifragio"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/** A station drawn on [StationOverviewMap]. [radiusPx] is the dot's radius in pixels; [hollow] draws a ring. */
+data class MapPin(val id: String, val lat: Double, val lon: Double, val color: Color, val radiusPx: Float = 6.5f, val hollow: Boolean = false)
+
+/**
+ * The OpenStreetMap base of the radar maps with coloured station pins and no radar layer (the Models tab's station
+ * overview). Centred on the place; zoom with the buttons; a tap selects the nearest pin within reach, or clears.
+ */
+@Composable
+fun StationOverviewMap(
+    location: SavedLocation,
+    pins: List<MapPin>,
+    radarMapClient: RadarMapClient,
+    selectedPinId: String?,
+    onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    var zoom by remember(location.id) { mutableIntStateOf(9) }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0E1626))
+            .then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier),
+    ) {
+        SlippyRadarCanvas(
+            centerLat = location.lat,
+            centerLon = location.lon,
+            targetLat = location.lat,
+            targetLon = location.lon,
+            zoom = zoom,
+            subZoomScale = 1f,
+            host = "",
+            activeFrame = null,
+            allFramesForPrefetch = emptyList(),
+            nearbyStations = emptyList(),
+            radarMapClient = radarMapClient,
+            pins = pins,
+            selectedPinId = selectedPinId,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(pins, zoom) {
+                    detectTapGestures { tap ->
+                        val (cx, cy) = RadarMapClient.latLonToGlobalPixel(location.lat, location.lon, zoom)
+                        val left = cx - size.width / 2.0
+                        val top = cy - size.height / 2.0
+                        val hit = pins.map { p ->
+                            val (gx, gy) = RadarMapClient.latLonToGlobalPixel(p.lat, p.lon, zoom)
+                            val dx = gx - left - tap.x
+                            val dy = gy - top - tap.y
+                            p to (dx * dx + dy * dy)
+                        }.filter { it.second <= 34.0 * 34.0 }.minByOrNull { it.second }
+                        onSelect(hit?.first?.id)
+                    }
+                },
+        )
+        Column(
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MapMiniButton(Icons.Rounded.Add, tr("Zoom in", "Vergrößern", "Ingrandisci")) { if (zoom < 12) zoom++ }
+            MapMiniButton(Icons.Rounded.Remove, tr("Zoom out", "Verkleinern", "Riduci")) { if (zoom > 7) zoom-- }
+        }
+        Text(
+            text = "© OpenStreetMap",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.7f),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+        )
     }
 }

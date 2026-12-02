@@ -42,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +66,8 @@ fun MillibarRootScreen(
     viewModel: MillibarViewModel,
 ) {
     val state by viewModel.uiState.collectAsState()
+    // Set by the Now tab's station link: the Models tab scrolls to its station overview once.
+    var focusStations by remember { androidx.compose.runtime.mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val currentCity = state.locations.firstOrNull { it.id == state.selectedLocationId }
     // Strictly bind displayed forecast to selectedLocationId so stale city data can never appear
@@ -297,9 +300,16 @@ fun MillibarRootScreen(
                                     onExpandRadar = { viewModel.setFullScreenRadarVisible(true) },
                                     stationHistoryDownloading = state.stationHistoryDownloading,
                                     onDownloadStationHistory = viewModel::downloadStationHistory,
+                                    onOpenStationOverview = {
+                                        focusStations = true
+                                        viewModel.selectTab(MillibarTab.MODELS)
+                                    },
                                 )
                                 MillibarTab.MODELS -> PowerUserScreen(
                                     bundle = activeForecast,
+                                    radarMapClient = viewModel.radarMapClient,
+                                    focusStations = focusStations,
+                                    onStationsFocused = { focusStations = false },
                                     selectedVariable = state.selectedVariable,
                                     hiddenModels = state.hiddenModels,
                                     showGoogleBenchmark = state.showGoogleBenchmarkOnChart,

@@ -87,12 +87,25 @@ fun PowerUserScreen(
     onOpenGroundTruthPicker: () -> Unit,
     onOpenApiKeysSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    radarMapClient: com.millibar.app.data.remote.RadarMapClient? = null,
+    focusStations: Boolean = false,
+    onStationsFocused: () -> Unit = {},
 ) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Opened from the Now tab's link: scroll to the station overview (its index depends on the optional cards above it).
+    androidx.compose.runtime.LaunchedEffect(focusStations) {
+        if (focusStations) {
+            val index = 4 + (if (bundle.googleBenchmark != null) 1 else 0) + (if (bundle.forecastTrend != null) 1 else 0)
+            listState.animateScrollToItem(index)
+            onStationsFocused()
+        }
+    }
     var scrubbedIndex by remember(bundle.location.id) { mutableIntStateOf(0) }
     val slice = remember(bundle.hourly) { bundle.hourly.take(72) }
     val activePoint = slice.getOrNull(scrubbedIndex.coerceIn(0, (slice.size - 1).coerceAtLeast(0)))
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -502,11 +515,25 @@ fun PowerUserScreen(
             }
         }
 
+        // 5b. Every station around and what it does (built by the live refresh; nothing new is fetched)
+        val stationNow = bundle.nowSummary
+        val stationOverview = stationNow?.stationOverview
+        if (stationNow != null && stationOverview != null && radarMapClient != null) {
+            item(key = "stations") {
+                StationOverviewCard(
+                    location = bundle.location,
+                    now = stationNow,
+                    overview = stationOverview,
+                    radarMapClient = radarMapClient,
+                )
+            }
+        }
+
         // 6. Open Data Sources & Licenses (CC-BY 4.0 compliance)
         item(key = "attribution") {
             SurfaceCard(title = tr("Open Data Sources & Licenses", "Offene Datenquellen & Lizenzen", "Fonti dati aperte e licenze")) {
                 Text(
-                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), ItaliaMeteo–ARPAE (ICON-2I), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME, ARPEGE), KNMI & DMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), UK Met Office (Global), Environment and Climate Change Canada (GEM), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Italian rain radar: Radar-DPC (SRI) © Dipartimento della Protezione Civile, CC BY-SA 4.0. Regional stations & avalanche bulletins via Agenzia ItaliaMeteo MeteoHub (CC-BY), ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather & Rainbow.ai.",
+                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), ItaliaMeteo–ARPAE (ICON-2I), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME, ARPEGE), KNMI & DMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), UK Met Office (Global), Environment and Climate Change Canada (GEM), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Italian rain radar: Radar-DPC (SRI) © Dipartimento della Protezione Civile, CC BY-SA 4.0. Regional stations & avalanche bulletins via Agenzia ItaliaMeteo MeteoHub (CC-BY; volunteer stations shown for information © MeteoNetwork), ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather & Rainbow.ai.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

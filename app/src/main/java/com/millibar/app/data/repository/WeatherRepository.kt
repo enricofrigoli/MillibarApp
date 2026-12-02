@@ -44,6 +44,7 @@ import com.millibar.app.domain.model.ApiKeyTestResult
 import com.millibar.app.domain.model.ArpaStationInfo
 import com.millibar.app.domain.model.CurrentObservation
 import com.millibar.app.domain.engine.Anchoring
+import com.millibar.app.domain.engine.StationOverviewBuilder
 import com.millibar.app.domain.engine.StationErrors
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.GroundTruthSourceType
@@ -459,9 +460,9 @@ class WeatherRepository(
         }
         // MeteoHub's civil-protection networks give central and southern Italy stations to pool (not shown in the Now tab).
         val meteoHubDef = async {
-            if (isItaly && meteoHub != null) runCatching { meteoHub.fetchLatestWithHours(location.lat, location.lon, StationErrors.POOL_KM, nowSec) }
-                .getOrDefault(emptyList<LiveStationReading>() to emptyMap())
-            else emptyList<LiveStationReading>() to emptyMap()
+            if (isItaly && meteoHub != null) runCatching { meteoHub.fetchLive(location.lat, location.lon, StationErrors.POOL_KM, nowSec) }
+                .getOrDefault(MeteoHubClient.Live(emptyList(), emptyMap(), emptyList()))
+            else MeteoHubClient.Live(emptyList(), emptyMap(), emptyList())
         }
         // More DWD stations, out to 60 km, only for pooling the stations' current errors (not shown in the Now tab).
         val dwdPoolDef = async {
@@ -565,7 +566,9 @@ class WeatherRepository(
             streetDef.await()?.let { add(it) }
         }
         // The on-device checks (dev app TrustService): stations under suspicion adjust nothing and are never the main figure.
-        val (meteoHubStations, meteoHubHours) = meteoHubDef.await()
+        val meteoHubLive = meteoHubDef.await()
+        val meteoHubStations = meteoHubLive.stations
+        val meteoHubHours = meteoHubLive.hours
         val poolInput = fetchedStations + dwdPoolDef.await() + meteoHubStations
         val trust = stationTrust?.let { k -> runCatching { k.update(location.id, location.lat, location.lon, poolInput, nowSec, meteoHubHours) }.getOrNull() }
             ?: com.millibar.app.domain.trust.TrustBook.EMPTY
@@ -576,7 +579,7 @@ class WeatherRepository(
         }
 
         // Current errors of the stations around, each against the models at its own spot (dev app Phase 0, 6c).
-        val poolCandidates = StationErrors.candidates(poolInput, nowSec, trust)
+        val (poolCandidates, poolStatus) = StationErrors.assess(poolInput, nowSec, trust)
         val currentErrorSamples = if (poolCandidates.size < Anchoring.MINIMUM_STATIONS) emptyList() else runCatching {
             val temps = openMeteo.fetchTemperatureAtStations(poolCandidates.map { Triple(it.lat, it.lon, it.elevationM!!) }, StationErrors.models)
             poolCandidates.zip(temps).mapNotNull { (st, perModel) -> StationErrors.sample(st, perModel) }
@@ -626,6 +629,20 @@ class WeatherRepository(
             currentErrorSamples = currentErrorSamples,
             dpcRadar = dpcDef.await(),
             stationHistoryOfferMb = stationTrust?.historyOfferMb(location.id, location.lat, location.lon),
+            stationOverview = runCatching {
+                StationOverviewBuilder.build(
+                    place = com.millibar.app.domain.engine.Site("place", location.lat, location.lon, location.elevationM),
+                    fetched = poolInput,
+                    shownIds = stations.map { it.id }.toSet(),
+                    poolStatus = poolStatus,
+                    samples = StationErrors.toEngine(currentErrorSamples),
+                    nowEpochSec = nowSec,
+                    trust = trust,
+                    trustChecked = stationTrust != null,
+                    archived = stationTrust?.archivedStations(location.id).orEmpty(),
+                    volunteers = meteoHubLive.volunteers,
+                )
+            }.getOrNull(),
         )
         db.liveTelemetryCacheDao().upsert(
             CachedLiveTelemetryEntity(

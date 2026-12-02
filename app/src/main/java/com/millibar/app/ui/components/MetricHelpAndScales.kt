@@ -438,6 +438,21 @@ object MetricHelpCatalog {
             ),
         )
 
+    val STATION_OVERVIEW: MetricHelpTopic
+        get() = MetricHelpTopic(
+            title = tr("Stations and What They Do", "Stationen und ihre Aufgabe", "Stazioni e il loro ruolo"),
+            summary = tr(
+                "Stations play three different parts in Millibar. Correction: the current errors of at least five official stations within 60 km, each compared with the models at its own spot and height, shift now and the next 12 hours, fading hour by hour. Nearer stations at a similar height weigh more, and a single station is never used on its own. Your place's station: only a station within 20 km and 250 m of height stands for your place, in the Now tab's comparison with the models, the past-24-hours chart and the Forecast tab's station line. Checks: every official station is compared with its neighbours and the sun, and a station under suspicion is left out of all of this.",
+                "Stationen haben in Millibar drei verschiedene Aufgaben. Korrektur: Die aktuellen Fehler von mindestens fünf amtlichen Stationen im Umkreis von 60 km, jede an ihrem eigenen Ort und in ihrer Höhe mit den Modellen verglichen, verschieben jetzt und die nächsten 12 Stunden, Stunde für Stunde schwächer. Nähere Stationen in ähnlicher Höhe zählen mehr, und eine einzelne Station allein wird nie verwendet. Station für deinen Ort: Nur eine Station innerhalb von 20 km und 250 m Höhe steht für deinen Ort, im Vergleich mit den Modellen im Tab Jetzt, im Diagramm der letzten 24 Stunden und in der Stationszeile im Tab Prognose. Prüfung: Jede amtliche Station wird mit ihren Nachbarn und der Sonne verglichen, und eine verdächtige Station bleibt bei alldem außen vor.",
+                "In Millibar le stazioni hanno tre ruoli diversi. Correzione: gli errori attuali di almeno cinque stazioni ufficiali entro 60 km, ognuna confrontata con i modelli nel suo punto e alla sua quota, spostano ora e le prossime 12 ore, in misura decrescente ora dopo ora. Le stazioni più vicine e a quota simile pesano di più, e una singola stazione non viene mai usata da sola. Stazione del tuo luogo: solo una stazione entro 20 km e 250 m di quota rappresenta il tuo luogo, nel confronto con i modelli della scheda Ora, nel grafico delle ultime 24 ore e nella riga della stazione nella scheda Previsione. Controlli: ogni stazione ufficiale viene confrontata con le vicine e con il sole, e una stazione sospetta resta esclusa da tutto questo.",
+            ),
+            scaleGuide = listOf(
+                tr("The Now tab lists only stations within 40 km. The correction can use more of them, farther away, from other networks such as MeteoHub in Italy.", "Der Tab Jetzt listet nur Stationen innerhalb von 40 km. Die Korrektur kann mehr und weiter entfernte nutzen, auch aus anderen Netzen wie MeteoHub in Italien.", "La scheda Ora elenca solo stazioni entro 40 km. La correzione può usarne di più e più lontane, anche da altre reti come MeteoHub in Italia."),
+                tr("Grey dots are stations Millibar knows but does not use now: street sensors, stale reports, duplicates, or stations only kept as neighbours for the checks.", "Graue Punkte sind Stationen, die Millibar kennt, aber derzeit nicht nutzt: Straßensensoren, veraltete Meldungen, Doppelte oder Stationen, die nur als Nachbarn für die Prüfung dienen.", "I punti grigi sono stazioni che Millibar conosce ma ora non usa: sensori stradali, dati vecchi, doppioni o stazioni tenute solo come vicine per i controlli."),
+                tr("Volunteer stations (MeteoNetwork, ringed) are shown for information only. Millibar does not use them.", "Stationen von Freiwilligen (MeteoNetwork, als Ring) werden nur zur Information gezeigt. Millibar verwendet sie nicht.", "Le stazioni di volontari (MeteoNetwork, ad anello) sono mostrate solo a titolo informativo. Millibar non le usa."),
+            ),
+        )
+
     val SELF_CALIBRATION: MetricHelpTopic
         get() = MetricHelpTopic(
             title = tr("On-Device Verification & Station Correction", "Lokale Verifikation & Stationskorrektur", "Verifica locale e correzione dalle stazioni"),

@@ -86,6 +86,9 @@ class StationTrustKeeper(
         }
     }
 
+    /** The stations whose history this place collects (for the Models tab's station overview). */
+    fun archivedStations(locationId: Long): List<TrustStation> = loadStations(locationId)
+
     /** Stations the last rating of this place held under suspicion (no network, no new rating). */
     fun suspects(locationId: Long): Set<String> = synchronized(books) { books[locationId]?.second?.suspects() }.orEmpty()
 
@@ -188,7 +191,7 @@ internal class DwdHistory(private val api: BrightSkyClient) : HistorySource {
     override suspend fun past(lat: Double, lon: Double, from: Instant, to: Instant): Pair<List<TrustStation>, StationHours> {
         val near = api.temperatureStationsWithin(lat, lon, StationTrustKeeper.RADIUS_KM, 16)
         val hours = near.associate { "dwd_${it.id}" to api.fetchHourlyHistory(it.id, from, to) }.filterValues { it.isNotEmpty() }
-        return near.map { TrustStation("dwd_${it.id}", it.lat, it.lon, it.heightM) } to hours
+        return near.map { TrustStation("dwd_${it.id}", it.lat, it.lon, it.heightM, it.name) } to hours
     }
 }
 

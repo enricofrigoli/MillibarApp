@@ -857,6 +857,57 @@ data class RawLiveTelemetry(
     val dpcRadar: DpcRadarSummary? = null,
     /** Megabytes the stations' first history download would take now on mobile data; null when nothing is waiting. */
     val stationHistoryOfferMb: Int? = null,
+    /** Every station around and what it is used for (the Models tab's station overview). */
+    val stationOverview: StationOverview? = null,
+)
+
+/** What a station does for the place right now. */
+@Serializable
+enum class StationUse {
+    /** Among the pooled stations whose current errors correct now and the next 12 hours. */
+    CORRECTING,
+    /** Picked for the pool, but fewer than five usable stations: no correction is made. */
+    PICKED_NO_CORRECTION,
+    /** Fetched, but not pooled ([StationOverviewEntry.reason] says why). */
+    NOT_PICKED,
+    /** Only in the on-device archive: a neighbour in the station checks. */
+    CHECKED_ONLY,
+    /** A volunteer network (MeteoNetwork) that Millibar does not use. */
+    VOLUNTEER,
+}
+
+@Immutable
+@Serializable
+data class StationOverviewEntry(
+    val id: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val elevationM: Double?,
+    val distanceKm: Double,
+    val kind: LiveStationKind? = null,
+    val observedAtEpochSec: Long? = null,
+    val temperatureC: Double? = null,
+    val use: StationUse,
+    /** For [StationUse.NOT_PICKED]: a StationErrors.PoolStatus name, or NO_MODEL when the models had no value there. */
+    val reason: String? = null,
+    /** Share of the correction (0..1) for [StationUse.CORRECTING]. */
+    val correctionShare: Double? = null,
+    /** In the Now tab's station list and radar map. */
+    val shown: Boolean = false,
+    val trust: com.millibar.app.domain.trust.Rating? = null,
+    val trustChecked: Boolean = false,
+) {
+    val suspect: Boolean get() = trust?.level == com.millibar.app.domain.trust.TrustLevel.SUSPECT
+}
+
+@Immutable
+@Serializable
+data class StationOverview(
+    val entries: List<StationOverviewEntry>,
+    /** The shift the pooled stations give the temperature now (°C); null without a correction. */
+    val correctionShiftC: Double? = null,
+    val correctionStations: Int = 0,
 )
 
 /** One picture of the Italian radar at the place: [rateMmH] the mean of the 3 x 3 km around it, [nearMaxMmH] the most within about 3 km. */
@@ -961,6 +1012,7 @@ data class NowSituationalSummary(
     val referenceStationElevDeltaM: Double? = null,
     val dpcRadar: DpcRadarSummary? = null,
     val stationHistoryOfferMb: Int? = null,
+    val stationOverview: StationOverview? = null,
 )
 
 @Immutable

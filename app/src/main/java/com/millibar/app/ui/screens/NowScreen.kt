@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +114,7 @@ fun NowScreen(
     modifier: Modifier = Modifier,
     stationHistoryDownloading: Boolean = false,
     onDownloadStationHistory: () -> Unit = {},
+    onOpenStationOverview: () -> Unit = {},
 ) {
     val now = bundle.nowSummary
     val nowPoint = bundle.hourly.firstOrNull()
@@ -242,6 +244,33 @@ fun NowScreen(
                     historyOfferMb = now.stationHistoryOfferMb,
                     downloading = stationHistoryDownloading,
                     onDownload = onDownloadStationHistory,
+                )
+            }
+        }
+        // Which stations correct the forecast, also where none is listed here (central and southern Italy).
+        now.stationOverview?.let { ov ->
+            item(key = "station_overview_link") {
+                val n = ov.correctionStations
+                Text(
+                    text = if (ov.correctionShiftC != null && n > 0) {
+                        tr(
+                            "$n ${plural(n, "station corrects", "stations correct")} this forecast · see all in Models →",
+                            "$n ${plural(n, "Station korrigiert", "Stationen korrigieren")} diese Prognose · alle unter Modelle →",
+                            "$n ${plural(n, "stazione corregge", "stazioni correggono")} questa previsione · tutte in Modelli →",
+                        )
+                    } else {
+                        tr(
+                            "No station correction now · see the stations in Models →",
+                            "Derzeit keine Stationskorrektur · Stationen unter Modelle →",
+                            "Nessuna correzione dalle stazioni ora · stazioni in Modelli →",
+                        )
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenStationOverview)
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                 )
             }
         }
@@ -1746,9 +1775,12 @@ private fun signed(value: Double, decimals: Int): String {
 }
 
 /** The on-device checks' verdict on a station's temperature, in a sentence (dev app Format.trustText). Null where the checks do not look. */
-private fun stationTrustText(st: LiveStationReading): String? {
-    if (!st.trustChecked) return null
-    val r = st.trust ?: return tr(
+private fun stationTrustText(st: LiveStationReading): String? = trustText(st.trust, st.trustChecked)
+
+/** The same sentence for any rating (also the Models tab's station overview). Null where the checks do not look. */
+internal fun trustText(trust: com.millibar.app.domain.trust.Rating?, checked: Boolean): String? {
+    if (!checked) return null
+    val r = trust ?: return tr(
         "Not checked yet. Millibar needs at least a day of its own history.",
         "Noch nicht geprüft. Millibar braucht mindestens einen Tag eigenen Verlauf.",
         "Non ancora controllata. A Millibar serve almeno un giorno di storico proprio.",

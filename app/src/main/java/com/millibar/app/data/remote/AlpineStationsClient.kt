@@ -481,7 +481,7 @@ class AlpineStationsClient(
                 Hourly.sums(series("RR").filter { it.second >= 0.0 }).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
                 Hourly.means(series("GLOW")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
                 if (byVar.isEmpty()) continue
-                stations += TrustStation("at_${meta.id}", meta.lat, meta.lon, meta.elevationM)
+                stations += TrustStation("at_${meta.id}", meta.lat, meta.lon, meta.elevationM, meta.name)
                 hours["at_${meta.id}"] = byVar
             }
             stations to hours
@@ -515,7 +515,7 @@ class AlpineStationsClient(
                 Hourly.sums(series("rre150z0").filter { it.second >= 0.0 }).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RAIN] = it }
                 Hourly.means(series("gre000z0")).takeIf { it.isNotEmpty() }?.let { byVar[TrustVariable.RADIATION] = it }
                 if (byVar.isEmpty()) continue
-                stations += TrustStation("ch_${meta.abbr}", meta.lat, meta.lon, meta.elevationM)
+                stations += TrustStation("ch_${meta.abbr}", meta.lat, meta.lon, meta.elevationM, meta.name)
                 hours["ch_${meta.abbr}"] = byVar
             }
             stations to hours

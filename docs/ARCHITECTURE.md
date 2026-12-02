@@ -46,6 +46,7 @@ app/src/main/java/com/millibar/app/
 │   │   ├── SpreadModel.kt, Weights.kt, Merge.kt # Range model, weight solver, merging a model's Open-Meteo names
 │   │   ├── Pooling.kt               # Kriging-style pooling of station errors (Anchoring, CurrentAdjustment)
 │   │   ├── StationErrors.kt         # Pool candidates (60 km, gross-error check, network twins, suspect stations left out) and their errors against the models
+│   │   ├── StationOverviewBuilder.kt # Every station around and its part (correcting with its share, not used and why, checks only, volunteer) for the Models tab
 │   │   └── Sunshine.kt              # Daily sunshine hours: the models' median times the measured share
 │   ├── trust/                       # Ported from the dev app: on-device station checks (Trust, TrustService, StationArchive, Collector)
 │   ├── RegionResolver.kt            # Sub-region classifier, model roster (every distinct Open-Meteo model), country default timezones
@@ -68,6 +69,7 @@ app/src/main/java/com/millibar/app/
         ├── EverydayGlanceScreen.kt  # Forecast tab
         ├── NowScreen.kt             # Now tab
         ├── PowerUserScreen.kt       # Models tab + Open Data attribution footer
+        ├── StationOverviewCard.kt   # Models tab: every station around, what it does, on a map and as a list
         ├── CityAndGroundTruthSheets.kt # Geocoding city manager & ground-truth / ARPA station picker
         └── ApiKeysSettingsDialog.kt # Settings dialog: Encrypted .mbar Backup, Background Sync toggle, BYOK keys & caps
 ```
