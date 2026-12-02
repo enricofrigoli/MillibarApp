@@ -56,9 +56,11 @@ class StationTrustKeeper(
     @Serializable
     private data class StoredMark(val source: String, val until: Long, val gapFrom: Long? = null)
 
-    suspend fun update(locationId: Long, lat: Double, lon: Double, readings: List<LiveStationReading>, nowSec: Long): TrustBook = mutex.withLock {
+    /** [hours]: hourly values the refresh got anyway (the MeteoHub reply), put into the archive as they are. */
+    suspend fun update(locationId: Long, lat: Double, lon: Double, readings: List<LiveStationReading>, nowSec: Long, hours: StationHours = emptyMap()): TrustBook = mutex.withLock {
         withContext(Dispatchers.IO) {
             val official = readings.filter { it.kind.isOfficialReference && it.temperatureC != null }
+            if (hours.isNotEmpty()) archive.put(hours)
             // What this refresh fetched, on its full hour.
             archive.put(official.mapNotNull { r -> StationArchive.hourOf(r.observedAtEpochSec)?.let { h -> r.id to mapOf(TrustVariable.TEMPERATURE to mapOf(h to r.temperatureC!!)) } }.toMap())
 

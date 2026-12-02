@@ -451,9 +451,9 @@ class WeatherRepository(
         }
         // MeteoHub's civil-protection networks give central and southern Italy stations to pool (not shown in the Now tab).
         val meteoHubDef = async {
-            if (isItaly && meteoHub != null) runCatching { meteoHub.fetchLatestTemperatures(location.lat, location.lon, StationErrors.POOL_KM, nowSec) }
-                .getOrDefault(emptyList())
-            else emptyList()
+            if (isItaly && meteoHub != null) runCatching { meteoHub.fetchLatestWithHours(location.lat, location.lon, StationErrors.POOL_KM, nowSec) }
+                .getOrDefault(emptyList<LiveStationReading>() to emptyMap())
+            else emptyList<LiveStationReading>() to emptyMap()
         }
         // More DWD stations, out to 60 km, only for pooling the stations' current errors (not shown in the Now tab).
         val dwdPoolDef = async {
@@ -552,8 +552,9 @@ class WeatherRepository(
             streetDef.await()?.let { add(it) }
         }
         // The on-device checks (dev app TrustService): stations under suspicion adjust nothing and are never the main figure.
-        val poolInput = fetchedStations + dwdPoolDef.await() + meteoHubDef.await()
-        val trust = stationTrust?.let { k -> runCatching { k.update(location.id, location.lat, location.lon, poolInput, nowSec) }.getOrNull() }
+        val (meteoHubStations, meteoHubHours) = meteoHubDef.await()
+        val poolInput = fetchedStations + dwdPoolDef.await() + meteoHubStations
+        val trust = stationTrust?.let { k -> runCatching { k.update(location.id, location.lat, location.lon, poolInput, nowSec, meteoHubHours) }.getOrNull() }
             ?: com.millibar.app.domain.trust.TrustBook.EMPTY
         val rawStations = fetchedStations.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
         val stations = deduplicateColocatedStations(rawStations).map { st ->

@@ -39,6 +39,13 @@ class MeteoHubClient(
 ) {
     /** Latest temperature of each official station within [radiusKm], nearest first. */
     suspend fun fetchLatestTemperatures(lat: Double, lon: Double, radiusKm: Double = 60.0, nowEpochSec: Long = System.currentTimeMillis() / 1000L): List<LiveStationReading> =
+        fetchLatestWithHours(lat, lon, radiusKm, nowEpochSec).first
+
+    /**
+     * The same, plus every hourly value of the last three hours for the station archive (domain/trust): the reply holds
+     * them anyway (about 130 kB around Bologna), so Italian stations gather history from normal use without more downloads.
+     */
+    suspend fun fetchLatestWithHours(lat: Double, lon: Double, radiusKm: Double = 60.0, nowEpochSec: Long = System.currentTimeMillis() / 1000L): Pair<List<LiveStationReading>, StationHours> =
         withContext(Dispatchers.IO) {
             val halfLat = radiusKm / 111.2
             val halfLon = halfLat / kotlin.math.cos(Math.toRadians(lat))
@@ -52,14 +59,16 @@ class MeteoHubClient(
                 .build()
             val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
             val body = runCatching { httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null } }.getOrNull()
-                ?: return@withContext emptyList()
-            parseLatest(body, json, lat, lon).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm }
+                ?: return@withContext emptyList<LiveStationReading>() to emptyMap()
+            val hours = runCatching { parseArchive(body, json, lat, lon, radiusKm).second }.getOrDefault(emptyMap())
+            parseLatest(body, json, lat, lon).filter { it.distanceKm <= radiusKm }.sortedBy { it.distanceKm } to hours
         }
 
     /**
      * Hourly temperature, rain and radiation of every official station within [radiusKm], for the station archive
-     * (domain/trust). MeteoHub serves at most three days per request and about ten days back without a login.
-     * Throws when MeteoHub does not answer, so the gap is asked for again.
+     * (domain/trust). MeteoHub serves at most three days per request and about ten days back without a login. Around
+     * Bologna 60 hours are 6.2 MB (2 Dec 2026), so a 30-hour update on mobile data is about 3 MB. Throws when MeteoHub
+     * does not answer, so the gap is asked for again.
      */
     suspend fun fetchArchive(lat: Double, lon: Double, radiusKm: Double, from: Instant, to: Instant): Pair<List<TrustStation>, StationHours> =
         withContext(Dispatchers.IO) {
