@@ -74,6 +74,16 @@ android {
     lint {
         checkReleaseBuilds = true
     }
+
+    testOptions {
+        unitTests.all {
+            // Replay of a year of archived forecasts (see ReplayTest): ./gradlew testDebugUnitTest -Preplay=<archive folder>
+            val replay = project.findProperty("replay")?.toString().orEmpty()
+            it.systemProperty("replay", replay)
+            it.systemProperty("replayGroups", project.findProperty("replayGroups")?.toString().orEmpty())
+            if (replay.isNotBlank()) it.maxHeapSize = "6g"
+        }
+    }
 }
 
 dependencies {
