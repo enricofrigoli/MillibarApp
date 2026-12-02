@@ -47,6 +47,13 @@ class ItalianArpaClient(
     private val json: Json,
 ) {
     private val romeZone = ZoneId.of("Europe/Rome")
+
+    /**
+     * ARPA Lombardia's open data are labelled UTC+1 all year, not Italian local time: the dev app measured it (radiation at
+     * Montichiari matched the sun best at 60 min, 0.977 against 0.930 at 120 min, May to September). Read as local time,
+     * every summer reading was placed an hour early.
+     */
+    private val lombardiaOffset = ZoneOffset.ofHours(1)
     private val iso88591 = Charset.forName("ISO-8859-1")
 
     private val catalogCache = ConcurrentHashMap<GroundTruthSourceType, List<ArpaStationInfo>>()
@@ -292,7 +299,7 @@ class ItalianArpaClient(
         }.distinct()
         if (allSensorIds.isEmpty()) return emptyList()
 
-        val sinceIso = LocalDateTime.now(romeZone).minusHours(8)
+        val sinceIso = LocalDateTime.now(lombardiaOffset).minusHours(8)
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))
         val inClause = allSensorIds.joinToString(",") { "'$it'" }
         val url = "https://www.dati.lombardia.it/resource/647i-nhxk.json".toHttpUrl().newBuilder()
@@ -314,7 +321,7 @@ class ItalianArpaClient(
             if (valNum <= -900.0) continue
             val dateStr = o["data"]?.jsonPrimitive?.contentOrNull ?: continue
             val epochSec = runCatching {
-                LocalDateTime.parse(dateStr.take(19)).atZone(romeZone).toEpochSecond()
+                LocalDateTime.parse(dateStr.take(19)).toEpochSecond(lombardiaOffset)
             }.getOrNull() ?: continue
             if ((nowSec - epochSec) <= 8 * 3600L) {
                 newestBySensor[sid] = epochSec to valNum
@@ -359,7 +366,7 @@ class ItalianArpaClient(
         )
         if (sensorIds.isEmpty()) return emptyList()
 
-        val sinceIso = LocalDateTime.now(romeZone).minusHours(72)
+        val sinceIso = LocalDateTime.now(lombardiaOffset).minusHours(72)
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))
         val inClause = sensorIds.joinToString(",") { "'$it'" }
         val url = "https://www.dati.lombardia.it/resource/647i-nhxk.json".toHttpUrl().newBuilder()
@@ -384,7 +391,7 @@ class ItalianArpaClient(
             if (valNum <= -900.0) continue
             val dateStr = o["data"]?.jsonPrimitive?.contentOrNull ?: continue
             val epochSec = runCatching {
-                LocalDateTime.parse(dateStr.take(19)).atZone(romeZone).toEpochSecond()
+                LocalDateTime.parse(dateStr.take(19)).toEpochSecond(lombardiaOffset)
             }.getOrNull() ?: continue
             val hour = (epochSec / 3600L) * 3600L
 

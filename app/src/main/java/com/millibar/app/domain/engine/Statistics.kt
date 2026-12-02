@@ -125,8 +125,8 @@ class Statistics private constructor(
     /**
      * Chance of at least [rainEvent] mm in the day, from the share of distinct forecasts that reach it and their mean amount:
      * logistic regression fitted at the Phase 0 stations. Between measured lead days the chances are mixed; beyond the last
-     * one its figures are used and the result is marked as not checked. Replay (Dec 2026): Brier skill 0.54–0.69 at 1 day,
-     * 0.41–0.55 at 3, 0.28–0.38 at 5, against 0.46–0.55, −0.03–0.33 and −0.24–0.07 for v0.1.1's highest hourly PoP.
+     * one its figures are used and the result is marked as not checked. Replay (Dec 2026): Brier skill 0.53–0.69 at 1 day,
+     * 0.38–0.55 at 3, 0.26–0.36 at 5, against 0.46–0.55, −0.03–0.33 and −0.25–0.04 for v0.1.1's highest hourly PoP.
      */
     override fun rainChance(share: Double, meanMm: Double, leadDays: Double): RainChance? {
         if (rain.isEmpty()) return null

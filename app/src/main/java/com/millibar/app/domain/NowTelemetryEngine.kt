@@ -73,8 +73,7 @@ object NowTelemetryEngine {
             ?: freshStations
                 .filter { it.kind == LiveStationKind.AIRPORT_METAR }
                 .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM, (nowEpochSec - it.observedAtEpochSec) / 60.0) }
-            ?: freshStations
-                .firstOrNull { it.kind == LiveStationKind.CITIZEN_CLUSTER && it.sensorCount >= 3 }
+        // Street sensors (Sensor.Community) are shown, never the reference (plan, Phase 6; dev app: display only).
 
         val refElevDeltaM = refStation?.elevationM?.let { it - location.elevationM }
         val obsAdjustedTempC = refStation?.temperatureC?.let { rawT ->

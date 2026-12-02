@@ -309,7 +309,7 @@ object MetricHelpCatalog {
         get() = MetricHelpTopic(
             title = tr("Hyper-Short 6h Nowcast (15-Min Curve)", "6h-Kurzfrist-Nowcast (15-Min-Kurve)", "Nowcast 6h ad altissima risoluzione (15 min)"),
             summary = tr(
-                "Blends 15-minute high-resolution weather models (ICON-D2, ICON-EU, AROME) with live 5-minute radar observations for minute-by-minute rain timing, temperature, and wind gusts.",
+                "Blends 15-minute high-resolution weather models (ICON-D2, ICON-2I, AROME, ICON-CH1) with live 5-minute radar observations for minute-by-minute rain timing, temperature, and wind gusts.",
                 "Kombiniert hochauflösende 15-Minuten-Modelle (ICON-D2, ICON-2I, AROME, ICON-CH1) mit Live-Radardaten für präzises Niederschlags-Timing, Temperatur und Windböen.",
                 "Fonde i modelli ad alta risoluzione a 15 minuti (ICON-2I, ICON-D2, AROME, ICON-CH1) con le osservazioni radar in tempo reale per tempistica pioggia, temperatura e raffiche.",
             ),

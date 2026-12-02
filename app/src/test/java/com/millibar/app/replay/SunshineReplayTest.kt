@@ -54,11 +54,11 @@ class SunshineReplayTest {
                 val hStart = ((start - T0.epochSecond) / 3600).toInt()
                 if (hStart >= 0 && hStart + n < NT) {
                     val c = Call(s, fc, lead, date, zone, hStart, n)
-                    // The engine's day: the hours labelled from local midnight to 23:00, each the sum of the hour before.
+                    // The engine's day: hourly totals labelled 01:00 to 24:00, each the sum of the hour before.
                     val totals = members.mapNotNull { names ->
                         val have = names.filter { it in fc }
                         if (have.isEmpty()) return@mapNotNull null
-                        val v = (hStart until hStart + n).map { h -> have.firstNotNullOfOrNull { c.v(it, "sunshine_duration", h).takeIf(Double::isFinite) } }
+                        val v = (hStart + 1..hStart + n).map { h -> have.firstNotNullOfOrNull { c.v(it, "sunshine_duration", h).takeIf(Double::isFinite) } }
                         if (v.all { it != null }) v.sumOf { it!!.coerceIn(0.0, 3600.0) } else null
                     }
                     val measured = (hStart + 1..hStart + n).map { s.o("ss", it) }

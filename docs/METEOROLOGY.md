@@ -24,7 +24,7 @@ The v0.1.1 rules this replaced (hand-written prior weights per region, the AROME
 
 ### Model Grid Elevation Matching
 Mountain villages often sit hundreds of meters above or below the mean elevation of a 2–9 km NWP grid cell. Millibar handles this at two levels:
-1. **Upstream DEM Downscaling:** Every Open-Meteo forecast, 15-minute, ensemble, previous-runs, and past-analysis call passes `&elevation=<location.elevationM>`, instructing Open-Meteo to lapse-adjust model grid levels to the city's exact altitude.
+1. **Upstream DEM Downscaling:** Every Open-Meteo forecast, 15-minute, previous-runs, and past-analysis call passes `&elevation=<location.elevationM>`, instructing Open-Meteo to lapse-adjust model grid levels to the city's exact altitude.
 2. **Station / Model Elevation Adjustment:** For any model carrying an explicit `stationElevationM` (such as `DWD MOSMIX`) whose elevation differs from `location.elevationM` by `> 25 m`, temperature is adjusted using the active lapse rate $\Gamma$ (clamped to $[-1.0, +0.8]\text{ °C}/100\text{ m}$):
 
 $$T_{\text{target}} = T_{\text{source}} + \frac{z_{\text{target}} - z_{\text{source}}}{100} \cdot \Gamma$$
@@ -99,7 +99,7 @@ Simple arithmetic averaging turns a sharp 10 mm convective shower with 1-hour ti
    * Otherwise: $\hat{P}_h = 0.0\text{ mm}$.
 3. **Peak Upper Bound:** $\hat{P}_{\text{peak},h} = \max(\mathrm{quantile}_{0.90}(P_m),\, \hat{P}_h)$.
 4. **Daily chance of rain (calibrated):** the chance of at least `1 mm` in the local day is a logistic function of the share of members wet that day and the cube root of their mean total, fitted on a year of station data (dev app; checked up to 5 days ahead). Shown in 5% steps between 5% and 95%. In the replay its Brier skill beat v0.1.1's maximum hourly PoP in every area.
-5. **Daily totals:** the median of the members' own full-day totals (members that cover only part of the day are left out), and the 90th percentile of those totals as the upper bound. Replay: rain amount error −5% to −24%.
+5. **Daily totals:** the median of the members' own full-day totals (members that cover only part of the day are left out), and the 90th percentile of those totals as the upper bound. An hourly total belongs to the hour before its label, so a local day's totals (and its highest gust) are the labels from 01:00 to 24:00, as in the dev app (the port took 00:00 to 23:00 until the audit). Replay: rain amount error −6% to −25% at 1–5 days (after the audit's 01:00–24:00 fix; −5% to −24% before).
 6. **Germany Radar Cross-Fade:** At hours `0` and `1`, live DWD 5-min radar replaces hour `0` and cross-fades `65% radar / 35% NWP` at hour `1`.
 
 ### 3.4 Wind Speed, Circular Vector Direction & Gusts
@@ -133,20 +133,17 @@ Since the accuracy port these per-place records only feed the Models tab scoreca
 
 ### 4.1 Snapshot Capture & Verification
 * Every forecast refresh saves immutable `+24h` and `+48h` snapshots aligned to synoptic `00/06/12/18 UTC` hours.
-* Once `targetEpochHour ≤ currentHour - 3600`, snapshots mature and are verified against observed ground truth (`AUTO_DEFAULT`: DWD SYNOP in Germany, elevation-matched regional ARPA in Italy, MeteoSwiss/GeoSphere in Alps, or Open-Meteo Analysis fallback).
+* Once `targetEpochHour ≤ currentHour - 3600`, snapshots mature and are verified against observed ground truth (`AUTO_DEFAULT`: DWD SYNOP in Germany, elevation-matched regional ARPA in Italy, MeteoSwiss/GeoSphere in Alps, each only within `20 km` and `250 m` of height; otherwise Open-Meteo Analysis).
 * **Inversion-Safe Temperature Guard:** If the verifying ground-truth station sits `> 250 m` higher or lower than `location.elevationM`, temperature calibration is **skipped** for that snapshot so ridge stations never corrupt valley cold-pool EWMA bias. For `15 m < |Δz| ≤ 250 m`, daytime uses `-0.65°C/100m` while nighttime uses a damped nocturnal boundary-layer rate of `-0.30°C/100m`.
 * **3D Horizon Day/Night Classification:** Each verified temperature snapshot checks sun elevation against the cached 30 m Copernicus horizon angle at that azimuth to route valley-shaded morning hours cleanly into `TEMPERATURE_NIGHT` vs. `TEMPERATURE_DAY`.
 
-### 4.2 EWMA Update & Weight Multiplier Equations
+### 4.2 EWMA Update
 For signed error $e_t = \hat{y}_t - y_t$:
 * Step size $\alpha_n = \frac{1}{n}$ for $n \le 10$ (exact running mean during cold start), and $\alpha = 0.09 \approx \frac{2}{21+1}$ (~21-day EWMA window) thereafter:
   $$\text{Bias}_n = (1 - \alpha_n)\text{Bias}_{n-1} + \alpha_n e_t, \qquad \text{MAE}_n = (1 - \alpha_n)\text{MAE}_{n-1} + \alpha_n |e_t|$$
-* **Cold-Start Shrinkage:** $\lambda(n) = \min\!\left(1.0,\; \frac{n}{10.0}\right)$.
-* **Damped Bias Correction** (continuous `TEMPERATURE` and `DEW_POINT` only — never additive on precipitation or gusts):
-  $$y_{\text{corr}} = y_{\text{raw}} - 0.70 \cdot \lambda(n) \cdot \mathrm{clamp}(\text{Bias}_n, -4.5, +4.5)$$
-* **Clamped Inverse-MAE² Weight Multipliers:**
-  $$s_m = \frac{1}{\max(\text{MAE}_m, \text{MAE}_{\text{floor}})^2}, \qquad r_m = \mathrm{clamp}\!\left(\frac{s_m}{\bar{s}},\, 0.35,\, 2.20\right), \qquad M_m = 1.0 + \lambda(n_m)(r_m - 1.0)$$
-  Peer floors: `0.6°C` (temp/dew point), `0.5 mm` (precip), `2.0 km/h` (wind/gusts), `1.0` (others).
+* The Models tab shows each model's `Bias`, `MAE` and sample count next to its shipped weight.
+
+v0.1.1 also corrected the blend with a damped bias ($0.70\,\lambda(n)\,\mathrm{clamp}(\text{Bias}, \pm 4.5)$, cold-start shrinkage $\lambda(n) = \min(1, n/10)$) and reweighted models by clamped inverse-MAE² multipliers ($0.35$–$2.20\times$). Both were removed from the app; a frozen copy remains in the replay (`test/.../replay/legacy`) so every change can still be compared with v0.1.1.
 
 ---
 

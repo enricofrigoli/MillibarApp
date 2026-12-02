@@ -97,7 +97,7 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 | --- | --- | --- | --- |
 | `saved_locations` | `id` (auto) | Saved cities, coordinates, elevation (`m`), `RegionTag`, ground-truth preference, optional pinned `ArpaStationInfo` JSON, `isPrimary`. | Permanent until deleted by user |
 | `cached_forecasts` | `locationId` | Serialized multi-model NWP payload, ensemble column (kept empty since the accuracy port; schema unchanged), DWD obs, alerts, CAMS AQ, 15-min series, previous runs, and `RawRegionalContext` (including cached 3D mountain horizon & Google benchmark). | **25 min** TTL (`cacheTtlSec`); falls back to stale cache if offline |
-| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, and merged past-24h observed history. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
+| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, merged past-24h observed history, the Italian DPC radar's last hour, and the station-history download offer. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
 | `forecast_snapshots` | `(locationId, modelId, targetEpochHour, leadBucketHours)` | Immutable `+24h` and `+48h` forecasts captured at `00/06/12/18 UTC` synoptic hours for every active model (including `GOOGLE_WEATHER` when configured). Indexed on `(locationId, verified, targetEpochHour)`. | Pruned after **45 days** |
 | `observed_ground_truth` | `(locationId, epochHour)` | Historical hourly observations fetched from DWD SYNOP, Italian ARPA, MeteoSwiss, GeoSphere AT, or Open-Meteo Analysis. | Pruned after **45 days** |
 | `station_hours` | `(station, variable, day)` | The on-device station archive for the station checks (`domain/trust`): one UTC day of hourly temperature, rain or radiation per station as 24 floats. Keyed by station id, shared by all saved places; not part of backups. | Pruned after **70 days** |
@@ -133,8 +133,8 @@ sequenceDiagram
         Repo->>GT: Fetch past 72h ground truth
         Repo->>DB: Upsert observations, update EWMA + Day/Night stats, mark snapshots verified
         Repo-->>VM: VerificationReport(newlyVerified > 0)
-        VM->>Repo: Re-fuse from cache with updated weights
-        VM-->>User: Smoothly update calibrated consensus
+        VM->>Repo: Re-fuse from cache (the scorecard changed; the blend does not use it)
+        VM-->>User: Update the Models tab scorecard
     end
 ```
 
@@ -152,4 +152,4 @@ sequenceDiagram
 3. **Radar Overlays & Overzoom Cropping:**
    * **RainViewer (`-2h → LIVE`):** Native tiles up to Zoom `7`. At Zoom `8..12`, `buildRadarTileRequest` automatically requests the parent Zoom `7` tile and computes exact `(srcX, srcY, srcSize)` sub-quadrant pixel crops so zoomed views stay aligned without HTTP 404/400 errors.
    * **Rainbow.ai (`+10m → +4h`, opt-in):** Native `1 km` tiles up to Zoom `12` (`precip-global`), with automatic overzoom cropping above Zoom `12`. Map always opens on the `LIVE` observed frame (`0` Rainbow tile calls until the user explicitly scrubs or plays forward).
-4. **Station Pin Deduplication:** Before rendering station pins on the radar map or in the Now tab, `WeatherRepository.deduplicateColocatedStations` merges co-located `AIRPORT_METAR` readings within `1.2 km` onto the primary national station (preserving METAR cloud ceiling, flight category, and weather summary without duplicating pins).
+4. **Station Pin Deduplication:** Before rendering station pins on the radar map or in the Now tab, `WeatherRepository.deduplicateColocatedStations` merges co-located `AIRPORT_METAR` readings within `5 km` and `50 m` of height onto the primary national station (preserving METAR cloud ceiling, flight category, and weather summary without duplicating pins).

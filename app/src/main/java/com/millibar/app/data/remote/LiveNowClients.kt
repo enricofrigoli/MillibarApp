@@ -22,7 +22,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -273,7 +272,6 @@ class OfficialAirQualityClient(
     private val httpClient: OkHttpClient,
     private val json: Json,
 ) {
-    private val romeZone = ZoneId.of("Europe/Rome")
 
     private data class UbaStationMeta(
         val numericId: String,
@@ -430,7 +428,8 @@ class OfficialAirQualityClient(
 
         val nowSec = System.currentTimeMillis() / 1000L
         val allSensorIds = candidates.flatMap { it.first.sensors.keys }.distinct()
-        val sinceIso = LocalDateTime.now(romeZone).minusHours(8)
+        // ARPA Lombardia labels all its data UTC+1 all year (dev app, measured), not Italian local time.
+        val sinceIso = LocalDateTime.now(java.time.ZoneOffset.ofHours(1)).minusHours(8)
             .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))
         val inClause = allSensorIds.joinToString(",") { "'$it'" }
         val url = "https://www.dati.lombardia.it/resource/ykhg-b8rs.json".toHttpUrl().newBuilder()
@@ -451,7 +450,7 @@ class OfficialAirQualityClient(
             if (v < 0.0) continue
             val dStr = o["data"]?.jsonPrimitive?.contentOrNull ?: continue
             val ts = runCatching {
-                LocalDateTime.parse(dStr.take(19)).atZone(romeZone).toEpochSecond()
+                LocalDateTime.parse(dStr.take(19)).toEpochSecond(java.time.ZoneOffset.ofHours(1))
             }.getOrNull() ?: continue
             if (abs(nowSec - ts) <= MAX_OFFICIAL_AQ_AGE_SEC) {
                 newestBySensor[sid] = ts to v

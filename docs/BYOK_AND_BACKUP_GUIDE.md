@@ -6,7 +6,7 @@ Millibar works 100% out of the box with **zero API keys**, **zero accounts**, an
 
 ## 1. Encrypted Local Backups (`.mbar`)
 
-Because Millibar disables Android Cloud Auto-Backup (`allowBackup="false"`), your saved cities, pinned regional ARPA stations, and months of 21-day EWMA self-calibration history stay strictly on your device until you choose to export an encrypted archive.
+Because Millibar disables Android Cloud Auto-Backup (`allowBackup="false"`), your saved cities, pinned regional ARPA stations, and months of 21-day EWMA verification history stay strictly on your device until you choose to export an encrypted archive.
 
 ### Exporting a Backup
 1. Open **Settings (⚙)** from the top bar (or via **Models → Encrypted Backup & Optional Personal APIs**).
@@ -29,7 +29,7 @@ Millibar learns which weather models perform best in your exact microclimate by 
 
 * **Default Mode (`0%` background battery):** Background `WorkManager` sync is **OFF**. Whenever you open or refresh Millibar (e.g., once a day), it silently checks if matured `+24h`/`+48h` snapshots exist and last verification was `> 6h` ago, then runs verification non-blockingly in the background of your active session.
 * **Manual Verification:** In the **Models** tab, tap **Verify Now** at any time to immediately score matured snapshots against your selected ground truth.
-* **Custom Ground-Truth Station:** In the **Models** tab, tap **Ground Truth** to switch between `Automatic` (DWD SYNOP in Germany, auto-matched regional ARPA in Italy, MeteoSwiss/GeoSphere in CH/AT) or pin a specific Italian ARPA station within `40 km`.
+* **Custom Ground-Truth Station:** In the **Models** tab, tap **Ground Truth** to switch between `Automatic` (DWD SYNOP in Germany, auto-matched regional ARPA in Italy, MeteoSwiss/GeoSphere in CH/AT, each only within 20 km and 250 m of height, otherwise Open-Meteo analysis) or pin a specific Italian ARPA station within `40 km`.
 * **Optional 24h Wi-Fi Background Sync:** If you rarely open the app for several days at a time and want continuous snapshot capture, enable **24h Wi-Fi Background Sync** in Settings. It runs at most once every 24 hours on **unmetered Wi-Fi** when battery is not low, and makes **0 personal BYOK API calls**.
 
 ---

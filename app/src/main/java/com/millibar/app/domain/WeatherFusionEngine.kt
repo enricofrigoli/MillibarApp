@@ -561,15 +561,18 @@ object WeatherFusionEngine {
                 val date = LocalDate.parse(dateIso)
                 val fullDay = pts.size == ((date.plusDays(1).atStartOfDay(cityZone).toEpochSecond() - date.atStartOfDay(cityZone).toEpochSecond()) / 3600L).toInt()
                 val hours = pts.map { it.epochHour }
+                // Hourly totals and gusts belong to the hour before their label, so the local day's are labelled from 01:00
+                // to 24:00 (dev app ForecastEngine.day). Before the audit (2 Dec 2026) they were taken from 00:00 to 23:00.
+                val totalHours = hours.map { it + 3600L }
                 fun totals(onlyHourly: Boolean = false, f: (RawHourlyPoint) -> Double?): List<Double> = if (!fullDay) emptyList() else members.mapNotNull { m ->
                     if (onlyHourly && !m.hourlyRain) return@mapNotNull null
-                    val v = hours.map { h -> m.byHour[h]?.let(f) }
+                    val v = totalHours.map { h -> m.byHour[h]?.let(f) }
                     if (v.all { it != null }) v.sumOf { it!! } else null
                 }
                 val rainTotals = totals { it.precipitationMm?.let { x -> max(0.0, x) } }
                 val leadMid = (((hours.first() - nowEpochSec) + (hours.last() - nowEpochSec)) / 2.0 / 86_400.0).coerceAtLeast(0.0)
                 // Calibrated chance of a wet day (>= 1 mm): logistic on the share of models and their mean amount (dev app 6f, 6g).
-                // Replay, Dec 2026: Brier skill 0.54–0.69 at 1 day against 0.46–0.55 for the highest hourly PoP of v0.1.1.
+                // Replay, Dec 2026: Brier skill 0.53–0.69 at 1 day against 0.46–0.55 for the highest hourly PoP of v0.1.1.
                 val chancePct: Int = run {
                     val event = k.rainChance(0.0, 0.0, leadMid)?.eventMm ?: 1.0
                     val c = if (rainTotals.size >= 4) k.rainChance(rainTotals.count { it >= event }.toDouble() / rainTotals.size, rainTotals.average(), leadMid) else null
@@ -594,7 +597,7 @@ object WeatherFusionEngine {
                 // The day's highest gust: the middle of each model's own highest, not the highest hour of their median nor
                 // the highest model (replay: error 7–54% smaller one day ahead).
                 val ownHighest = if (!fullDay) emptyList() else members.filter { it.nativeGusts }.mapNotNull { m ->
-                    val v = hours.map { h -> m.byHour[h]?.windGusts10mKmh }
+                    val v = totalHours.map { h -> m.byHour[h]?.windGusts10mKmh }
                     if (v.all { it != null }) v.maxOf { it!! } else null
                 }
                 val maxGust = if (ownHighest.size >= 2) median(ownHighest) else pts.maxOf { it.windGustMedianKmh }

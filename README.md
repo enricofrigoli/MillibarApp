@@ -27,7 +27,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 | **Zero Location Permissions** | Only `INTERNET` and `ACCESS_NETWORK_STATE` are requested in `AndroidManifest.xml`. Cities are selected manually via geocoding. |
 | **Zero Cloud Auto-Backup** | `android:allowBackup="false"` and strict backup exclusion rules prevent Android Auto Backup / cloud sync from uploading your cities, calibration history, or keys. Portable backups use **passphrase-encrypted `.mbar` files** (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) saved to any drive you choose. |
 | **Zero Background Battery Drain by Default** | Background `WorkManager` jobs are **disabled by default**. Millibar automatically verifies matured `+24h`/`+48h` forecast snapshots silently whenever you open the app (with an optional 24h Wi-Fi-only background toggle in Settings that makes `0` personal API calls). |
-| **Strict Spatial Discipline** | Stations shown in the app and regulatory air quality monitors are limited to **40 km**. Forecast corrections never come from a single station: they pool the current errors of at least five trusted stations within 60 km, weighted by distance and height, so a distant lowland airport cannot distort an Alpine valley. |
+| **Strict Spatial Discipline** | Stations shown in the app and regulatory air quality monitors are limited to **40 km**; a station stands for your place's own temperature or humidity (past-24h chart, station line, model-vs-station card, scorecard ground truth) only within **20 km and 250 m of height**, a rule measured on a year of station data. Forecast corrections never come from a single station: they pool the current errors of at least five trusted stations within 60 km, weighted by distance and height, so a distant lowland airport cannot distort an Alpine valley. |
 | **Measured, Not Hand-Tuned** | Model weights, uncertainty ranges and rain chances come from a year of forecast errors at 60 European stations, and every rule was replayed against the previous engine on stations it was not fitted on. |
 | **Independent Benchmarking (Optional BYOK)** | Optional personal keys for **Google Weather** (WeatherNext / MetNet-3) and **Rainbow.ai** (1 km AI radar `0–4h` + map frames) are encrypted in Android Keystore, isolated from disk HTTP cache, and **never blended** into Millibar's weighted consensus — letting you scientifically score commercial AI models against local stations. |
 
@@ -50,7 +50,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 * **Today Line:** The top of the Now tab repeats the Forecast tab's headline in one line: Millibar's temperature for this hour, the sky, feels-like and today's high and low.
 * **Rain Radar Italy (Last Hour):** In Italy, the Civil Protection radar network's rain rate at your place for each 10 minutes of the last hour, and how far away the nearest rain is. Measured only; it does not change the forecast.
 * **Station Trust:** Each nearby official station carries a short verdict from on-device checks against its neighbours and the sun (stuck sensor, sudden jump, step, overheating in sunshine, wrong clock), built from an hourly station archive kept on the phone. Suspect stations never correct the forecast and are never the reference or the past-24h station. On mobile data, a button offers the stations' two-month history download (about 10 MB in Germany, 4 MB in Austria) instead of waiting for Wi-Fi.
-* **Modelled vs. Nearby Station Reality:** Audits every NWP model's current-hour forecast against the best elevation-matched official station within `40 km`, using live measured vertical lapse rate (`dT/dz`) when valley inversions are detected (`≤ 25 km` horizontal, `≥ 250 m` vertical pair).
+* **Modelled vs. Nearby Station Reality:** Audits every NWP model's current-hour forecast against the best elevation-matched official station within `20 km` and `250 m` of height, using live measured vertical lapse rate (`dT/dz`) when valley inversions are detected (`≤ 25 km` horizontal, `≥ 250 m` vertical pair).
 * **Contextual Alpine, Snow & Regional Wind Card:** Snowpack depth (model + live ARPA/Alpine snow gauges), wet-bulb snow line vs. `0°C` freezing level, trans-Alpine **South Foehn / North Foehn (`Favonio`)** and **Adriatic `Bora`** sea-level pressure gradient (`ΔP`) diagnostics, and official **Euregio CAAMLv6 / ARPAV Dolomiti / LWD Bayern** avalanche bulletins.
 * **3-Tier Air Quality & Solar / UV:** Compares Copernicus CAMS (`11 km`) background against official regulatory monitors (**UBA Germany v4**, **ARPA Lombardia AQ**) and outdoor **Sensor.Community** street clusters (with high-humidity hygroscopic PM2.5 caution), plus live Meteosat satellite solar verification and UV protection windows.
 
@@ -86,13 +86,14 @@ flowchart TD
         ST["engine/Statistics + Pooling (Measured Weights, Ranges, Pooled Station Errors)"]
         CE["CalibrationEngine (21-Day EWMA + Live Lapse Rate)"]
         NTE["NowTelemetryEngine (Residuals, 3-Tier AQ, Past 24h)"]
+        TR["trust/ (On-Device Station Checks & Archive)"]
         FTE["ForecastTrendEngine (dProg/dt Evolution)"]
         AE["AstronomyEngine (NOAA/Meeus + 3D DEM Horizon)"]
         AWE["AlpineAndRegionalWindEngine (Foehn/Bora + Snow Line)"]
     end
 
     subgraph LOCAL["100% On-Device Persistence"]
-        DB["Room SQLite v3 (MillibarDatabase)"]
+        DB["Room SQLite v4 (MillibarDatabase, incl. station archive)"]
         KS["Android Keystore AES-256-GCM (ApiKeysStore)"]
         MBAR["EncryptedBackupManager (PBKDF2-SHA256 + AES-GCM .mbar)"]
         WM["CalibrationWorker (Disabled by Default; Optional 24h Wi-Fi)"]
@@ -101,7 +102,7 @@ flowchart TD
     subgraph REMOTE["Direct HTTPS Open Data + Optional BYOK"]
         OM["Open-Meteo (Multi-Model NWP, 15m, PrevRuns, CAMS, DEM)"]
         NAT["National/Regional Networks (DWD Bright Sky, 5 Italian ARPA, MeteoHub, MeteoSwiss, GeoSphere AT, UBA, METAR, Sensor.Community)"]
-        WARN["Warnings & Radar (MeteoAlarm CAP, Avalanche Bulletins, RainViewer, OSM)"]
+        WARN["Warnings & Radar (MeteoAlarm CAP, Avalanche Bulletins, RainViewer, DPC Italy, OSM)"]
         BYOK["Optional BYOK (Google Weather X-Goog-Api-Key, Rainbow.ai) — Cache-Control: no-store"]
     end
 
@@ -123,7 +124,7 @@ Millibar asks Open-Meteo for every distinct model everywhere; a model returns no
 | **Global / medium-range** | `ECMWF IFS`, `ECMWF AIFS` (AI), `ICON-EU` → `ICON global`, `ARPEGE`, `UKMO`, `NOAA GFS`, `GEM` | Measured weights |
 | **Baselines** | `DWD MOSMIX` (Germany), optional `Google Weather` | Plotted and scored, never blended |
 
-Ground truth for the scorecard (`AUTO_DEFAULT`): DWD SYNOP (Germany), auto-matched regional ARPA (Italy), MeteoSwiss SwissMetNet / GeoSphere TAWES (Alps), Open-Meteo analysis as fallback.
+Ground truth for the scorecard (`AUTO_DEFAULT`): DWD SYNOP (Germany), auto-matched regional ARPA (Italy), MeteoSwiss SwissMetNet / GeoSphere TAWES (Alps), each only within 20 km and 250 m of height; otherwise Open-Meteo analysis.
 
 ---
 
@@ -169,7 +170,7 @@ export MILLIBAR_KEY_PASSWORD="your-key-password"
 
 Output APKs:
 * Debug: `app/build/outputs/apk/debug/app-debug.apk`
-* Release: `app/build/outputs/apk/release/app-release.apk` (~1.9 MB minified)
+* Release: `app/build/outputs/apk/release/app-release.apk` (~2.1 MB minified)
 
 ### Automated GitHub Actions APK Builds
 [`.github/workflows/android-build.yml`](.github/workflows/android-build.yml) runs on every push and pull request:
@@ -187,7 +188,7 @@ Detailed engineering, meteorological, security, and user guides are located unde
 
 | Document | Contents |
 | --- | --- |
-| [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) | Package layout, unidirectional state flow, Room v3 schema, TTL caching, foreground vs. optional background verification lifecycle, and radar tile rendering pipeline. |
+| [**`docs/ARCHITECTURE.md`**](docs/ARCHITECTURE.md) | Package layout, unidirectional state flow, Room v4 schema, TTL caching, foreground vs. optional background verification lifecycle, and radar tile rendering pipeline. |
 | [**`docs/METEOROLOGY.md`**](docs/METEOROLOGY.md) | Variable-specific fusion equations, elevation downscaling, live valley inversion detection, 21-day EWMA verification scorecard (display only), 3D mountain horizon astronomy, and Foehn/Bora diagnostics. |
 | [**`docs/DATA_SOURCES.md`**](docs/DATA_SOURCES.md) | Complete catalog of all 25+ open-data & optional BYOK endpoints, request parameters, freshness/staleness guards, rate limits, and CC-BY 4.0 / ODbL attributions. |
 | [**`docs/SECURITY_AND_PRIVACY.md`**](docs/SECURITY_AND_PRIVACY.md) | Threat model, zero-permission & zero-cloud-backup controls, Android Keystore API key isolation, XXE XML hardening, and full `.mbar` (`MBAR1`) cryptographic envelope specification. |
@@ -207,4 +208,5 @@ Millibar relies on publicly funded European meteorological & environmental open 
 * Swiss & Austrian observations via **MeteoSwiss OGD** and **GeoSphere Austria Data Hub** (**CC-BY 4.0**).
 * Official severe weather & avalanche warnings via **EUMETNET MeteoAlarm**, **Avalanche.report (Euregio)**, and **Lawinenwarndienst Bayern**.
 * Air quality & aviation observations via **Umweltbundesamt (UBA Germany)**, **Sensor.Community**, and **NOAA AviationWeather**.
+* Italian rain radar **Radar-DPC (SRI) © Dipartimento della Protezione Civile** (**CC BY-SA 4.0**).
 * Radar & base map tiles **© RainViewer**, **© OpenStreetMap contributors (ODbL)**, and optional user-provided **Google Weather** & **Rainbow.ai** keys.

@@ -40,7 +40,7 @@ Personal API keys (Google Weather & Rainbow.ai) are optional and stored exclusiv
 
 ## 4. Portable Encrypted Backup Format (`.mbar` / `MBAR1`)
 
-Because OS cloud backups are disabled (`allowBackup="false"`), users can export and restore their complete Millibar state (saved cities, 21-day EWMA calibration statistics, queued snapshots, ground-truth observations, and optionally personal API keys + quota caps) to any personal drive or USB storage via Android's Storage Access Framework (SAF).
+Because OS cloud backups are disabled (`allowBackup="false"`), users can export and restore their Millibar state (everything except caches and the on-device station archive, which refills by itself: saved cities, 21-day EWMA calibration statistics, queued snapshots, ground-truth observations, and optionally personal API keys + quota caps) to any personal drive or USB storage via Android's Storage Access Framework (SAF).
 
 Implemented in [`EncryptedBackupManager`](../app/src/main/java/com/millibar/app/data/local/EncryptedBackupManager.kt):
 
