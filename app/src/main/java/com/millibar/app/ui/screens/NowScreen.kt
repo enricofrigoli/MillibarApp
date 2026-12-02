@@ -365,9 +365,10 @@ private fun CurrentEssentialsGrid(
     now: NowSituationalSummary,
 ) {
     val ref = now.referenceStation
-    val liveWind = ref?.windSpeedKmh
-    val windKmh = liveWind ?: nowPoint.windSpeedKmh
-    val windDir = if (liveWind != null) ref.windDirectionDeg else nowPoint.windDirectionDeg
+    // Wind is Millibar's model wind: a neighbouring station's wind was less accurate than the models at every distance in
+    // the replay (Dec 2026: better in 12 of 100 station pairs within 40 km), its exposure counts for too much.
+    val windKmh = nowPoint.windSpeedKmh
+    val windDir = nowPoint.windDirectionDeg
 
     val liveRh = ref?.relativeHumidityPct
     val rhPct = liveRh ?: nowPoint.relativeHumidityPct
@@ -383,15 +384,6 @@ private fun CurrentEssentialsGrid(
         else -> CoralWarn
     }
 
-    val refElevDeltaM = now.referenceStationElevDeltaM
-    val elevDeltaBadge = if (liveWind != null && refElevDeltaM != null && abs(refElevDeltaM) > 200.0) {
-        val sign = if (refElevDeltaM > 0.0) "+" else "−"
-        val kindTag = if (refElevDeltaM > 0.0) tr("Pass/Ridge", "Pass/Kamm", "Passo/Cresta") else tr("Valley", "Tal", "Fondovalle")
-        " · $kindTag $sign${abs(refElevDeltaM).roundToInt()}m"
-    } else {
-        ""
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -401,17 +393,8 @@ private fun CurrentEssentialsGrid(
                 title = tr("Wind & Gusts", "Wind & Böen", "Vento e raffiche"),
                 value = "${windKmh.roundToInt()} km/h",
                 subtitle = buildString {
-                    append(
-                        if (liveWind == null && nowPoint.windDirectionVariable) tr("Variable", "Umlaufend", "Variabile")
-                        else compassLabel(windDir),
-                    )
-                    val obsGust = ref?.windGustKmh
-                    if (obsGust != null) {
-                        append(" · ${tr("Gust", "Böen", "Raffica")} ${obsGust.roundToInt()} km/h")
-                    } else {
-                        append(" · ${tr("Gusts", "Böen", "Raffiche")} ${nowPoint.windGustMedianKmh.roundToInt()}–${nowPoint.windGustPeakKmh.roundToInt()}")
-                    }
-                    append(elevDeltaBadge)
+                    append(if (nowPoint.windDirectionVariable) tr("Variable", "Umlaufend", "Variabile") else compassLabel(windDir))
+                    append(" · ${tr("Gusts", "Böen", "Raffiche")} ${nowPoint.windGustMedianKmh.roundToInt()}–${nowPoint.windGustPeakKmh.roundToInt()}")
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -676,7 +659,8 @@ private fun ModelVsRealityCard(
 ) {
     val ref = now.referenceStation
     val nowConsensus = bundle.hourly.firstOrNull()
-    val maxKm = StationConstants.MAX_STATION_DISTANCE_KM.roundToInt()
+    val maxKm = StationConstants.OWN_STATION_MAX_KM.roundToInt()
+    val maxDh = StationConstants.OWN_STATION_MAX_HEIGHT_DIFF_M.roundToInt()
 
     SurfaceCard(
         title = tr("Modelled vs. Nearby Reality Right Now", "Modell vs. Messstation aktuell", "Modelli vs. stazione reale adesso"),
@@ -685,9 +669,9 @@ private fun ModelVsRealityCard(
         if (ref == null || now.observedTempAdjustedC == null || nowConsensus == null) {
             Text(
                 text = tr(
-                    "No fresh weather station found within $maxKm km of ${bundle.location.name} right now (distant stations > $maxKm km are hidden). Showing fused consensus values.",
-                    "Aktuell keine Messstation im Umkreis von $maxKm km um ${bundle.location.name} verfügbar (Stationen > $maxKm km werden ausgeblendet). Zeige Konsenswerte.",
-                    "Nessuna stazione aggiornata entro $maxKm km da ${bundle.location.name} al momento (stazioni > $maxKm km escluse). Mostrati i valori di consenso.",
+                    "No fresh weather station within $maxKm km and $maxDh m of height of ${bundle.location.name} right now (farther or higher stations were less accurate than the models in testing). Showing fused consensus values.",
+                    "Aktuell keine Messstation im Umkreis von $maxKm km und $maxDh m Höhenunterschied um ${bundle.location.name} (weiter entfernte oder höhere Stationen waren im Test ungenauer als die Modelle). Zeige Konsenswerte.",
+                    "Nessuna stazione aggiornata entro $maxKm km e $maxDh m di dislivello da ${bundle.location.name} al momento (stazioni più lontane o con più dislivello erano meno precise dei modelli nei test). Mostrati i valori di consenso.",
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -53,11 +53,13 @@ object NowTelemetryEngine {
         val lapseEstimate = CalibrationEngine.estimateLiveLapseRate(stations, nowEpochSec)
         val effectiveLapseRate = lapseEstimate?.rateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
 
-        // 1. Pick authoritative elevation-matched reference station (<= 40 km) for Model-vs-Reality audit
-        // Stations the on-device checks hold under suspicion are never the reference (dev app NowPanel.decide).
-        val freshStations = stations.filter {
+        // 1. The reference station for the temperature and humidity at the place (Model-vs-Reality, humidity tile): only one
+        // within 20 km and 250 m of height (StationConstants.standsForPlace; replay, Dec 2026: farther or higher stations
+        // were less accurate than the models for temperature and dew point). Suspect stations never (dev app NowPanel.decide).
+        val usable = stations.filter {
             it.temperatureC != null && !it.suspect && abs(nowEpochSec - it.observedAtEpochSec) <= 4 * 3600L
         }
+        val freshStations = usable.filter { StationConstants.standsForPlace(it.distanceKm, it.elevationM, location.elevationM) }
         val refStation = freshStations
             .filter {
                 it.kind.isOfficialReference &&
@@ -158,7 +160,10 @@ object NowTelemetryEngine {
         )
 
         // 5. 3h Synoptic Pressure Tendency & Stability
-        val currentPressure = refStation?.pressureMslHpa ?: nowPt.pressureMslHpa
+        // Sea-level pressure changes slowly across space: the best official station within 40 km stands for the place.
+        val pressureStation = usable.filter { it.kind.isOfficialReference && it.pressureMslHpa != null && abs(nowEpochSec - it.observedAtEpochSec) <= 3 * 3600L }
+            .minByOrNull { CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM, (nowEpochSec - it.observedAtEpochSec) / 60.0) }
+        val currentPressure = pressureStation?.pressureMslHpa ?: nowPt.pressureMslHpa
         val future3hPressure = hourlyConsensus.getOrNull(3)?.pressureMslHpa
         val pressureDelta3h = if (nowPt.pressureMslHpa != null && future3hPressure != null) {
             future3hPressure - nowPt.pressureMslHpa

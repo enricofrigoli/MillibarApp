@@ -141,6 +141,8 @@ class BrightSkyClient(
     suspend fun fetchPastSynopGroundTruth(
         lat: Double,
         lon: Double,
+        /** Bright Sky's own default is 50 km; the automatic ground truth asks for 20 (StationConstants.OWN_STATION_MAX_KM). */
+        maxDistKm: Double = 50.0,
     ): Pair<Double?, List<RawHourlyPoint>> = withContext(Dispatchers.IO) {
         val today = LocalDate.now(ZoneOffset.UTC)
         val start = today.minusDays(3)
@@ -149,6 +151,7 @@ class BrightSkyClient(
             .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
             .addQueryParameter("date", start.toString())
             .addQueryParameter("last_date", today.toString())
+            .addQueryParameter("max_dist", "%.0f".format(Locale.US, maxDistKm * 1000))
             .addQueryParameter("tz", "Etc/UTC")
             .build()
 

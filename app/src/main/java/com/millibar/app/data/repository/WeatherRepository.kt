@@ -303,7 +303,7 @@ class WeatherRepository(
         val bsCurrentObs = bundleSource.currentObsJson?.let {
             runCatching { json.decodeFromString<CurrentObservation>(it) }.getOrNull()
         }?.takeIf {
-            // Only a station that stands for the place: within 20 km and 200 m of height (StationConstants).
+            // Only a station that stands for the place: within 20 km and 250 m of height (StationConstants).
             StationConstants.standsForPlace(it.stationDistanceKm, it.stationElevationM, location.elevationM)
         }?.takeIf { obs ->
             // Bright Sky's nearest station is never the main figure while the checks hold it under suspicion.
@@ -1259,8 +1259,9 @@ class WeatherRepository(
 
             GroundTruthSourceType.AUTO_DEFAULT -> {
                 if (RegionResolver.supportsBrightSky(location.regionTag)) {
-                    val (elev, synop) = brightSky.fetchPastSynopGroundTruth(location.lat, location.lon)
-                    if (synop.isNotEmpty() && (elev == null || abs(elev - location.elevationM) <= 250.0)) {
+                    // Automatic ground truth only from a station that stands for the place (20 km and 250 m); otherwise the analysis.
+                    val (elev, synop) = brightSky.fetchPastSynopGroundTruth(location.lat, location.lon, StationConstants.OWN_STATION_MAX_KM)
+                    if (synop.isNotEmpty() && elev != null && abs(elev - location.elevationM) <= StationConstants.OWN_STATION_MAX_HEIGHT_DIFF_M) {
                         return Triple("DWD SYNOP (Bright Sky)", elev, synop)
                     }
                 } else if (RegionResolver.isItaly(location.regionTag)) {
@@ -1269,7 +1270,7 @@ class WeatherRepository(
                             lat = location.lat,
                             lon = location.lon,
                             maxDistanceKm = StationConstants.MAX_STATION_DISTANCE_KM,
-                        ).filter { abs(it.elevationM - location.elevationM) <= 250.0 }
+                        ).filter { StationConstants.standsForPlace(it.distanceKm, it.elevationM, location.elevationM) }
                             .minByOrNull {
                                 CalibrationEngine.stationSelectionScore(it.distanceKm, it.elevationM, location.elevationM)
                             }
@@ -1282,11 +1283,13 @@ class WeatherRepository(
                     }
                 } else {
                     val alpineGt = runCatching {
-                        alpineStations.fetchHistoricalGroundTruth(location.lat, location.lon, location.elevationM)
+                        alpineStations.fetchHistoricalGroundTruth(
+                            location.lat, location.lon, location.elevationM,
+                            maxDistanceKm = StationConstants.OWN_STATION_MAX_KM,
+                            maxHeightDiffM = StationConstants.OWN_STATION_MAX_HEIGHT_DIFF_M,
+                        )
                     }.getOrNull()
-                    if (alpineGt != null && alpineGt.third.size >= 6 &&
-                        (alpineGt.second == null || abs(alpineGt.second!! - location.elevationM) <= 250.0)
-                    ) {
+                    if (alpineGt != null && alpineGt.third.size >= 6 && alpineGt.second != null) {
                         return alpineGt
                     }
                 }

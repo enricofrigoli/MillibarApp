@@ -38,10 +38,12 @@ class PlacementTest {
         assertTrue(CalibrationEngine.stationSelectionScore(1.0, null, 300.0) > CalibrationEngine.stationSelectionScore(30.0, 450.0, 300.0))
     }
 
-    @Test fun aStationStandsForThePlaceOnlyWithin20KmAnd200m() {
+    @Test fun aStationStandsForThePlaceOnlyWithin20KmAnd250m() {
         val c = com.millibar.app.domain.model.StationConstants
         org.junit.Assert.assertTrue(c.standsForPlace(0.7, 1869.0, 1816.0))   // Livigno Mottolino for Livigno
         org.junit.Assert.assertTrue(c.standsForPlace(19.9, 314.0, 114.0))
+        org.junit.Assert.assertTrue(c.standsForPlace(5.2, 472.0, 240.0))     // Bienno for Piancogno, 232 m
+        org.junit.Assert.assertFalse(c.standsForPlace(5.0, 400.0, 114.0))    // 286 m
         org.junit.Assert.assertFalse(c.standsForPlace(25.0, 114.0, 114.0))   // too far
         org.junit.Assert.assertFalse(c.standsForPlace(17.0, 846.0, 1478.0))  // Feldberg's nearest, 632 m lower
         org.junit.Assert.assertFalse(c.standsForPlace(5.0, null, 114.0))     // height unknown

@@ -12,11 +12,12 @@ object StationConstants {
      * A station stands for the place's own temperature (the past-24h chart, the Forecast tab's station line) only within
      * these. Replay on the dev app's 47 Lombardy and Black Forest stations (Jul-Nov 2026), each in turn as the place,
      * station height-corrected against the model at the place: hourly error 1.26°C with any station within 40 km, 1.21°C
-     * with 20 km and 200 m (Black Forest 1.79 -> 1.49, Lombardy plain 0.96 both, Lombardy valleys 1.21 -> 1.24). Stations
-     * more than 200 m higher or lower were worse than the model on average; the dev app's 10 km and 100 m gave 1.33°C.
+     * with 20 km and 200 m, 1.20°C with 20 km and 250 m (Black Forest 1.79 -> 1.49, Lombardy plain 0.96 both, Lombardy
+     * valleys 1.21 -> 1.24), 1.22°C with 300 m; the dev app's 10 km and 100 m gave 1.33°C. 250 m keeps Bienno (472 m) for
+     * the Val Camonica floor: standing for Darfo (215 m, 11 km) it was 0.75°C off against the models' 1.65°C, day and night.
      */
     const val OWN_STATION_MAX_KM: Double = 20.0
-    const val OWN_STATION_MAX_HEIGHT_DIFF_M: Double = 200.0
+    const val OWN_STATION_MAX_HEIGHT_DIFF_M: Double = 250.0
 
     fun standsForPlace(distanceKm: Double?, stationElevationM: Double?, placeElevationM: Double): Boolean =
         distanceKm != null && distanceKm <= OWN_STATION_MAX_KM &&

@@ -172,7 +172,7 @@ class NowTelemetryEngineTest {
     }
 
     @Test
-    fun excludesStationsBeyond40KmForPiancogno() {
+    fun listsStationsWithin40KmAndTakesTheReferenceWithin20KmAnd250m() {
         val mIcon2i = RawModelForecast(
             modelId = ModelId.ICON_2I,
             fetchedAtEpochSec = baseHour,
@@ -224,8 +224,23 @@ class NowTelemetryEngineTest {
             airQuality = null,
             liveTelemetry = RawLiveTelemetry(baseHour, stations = listOf(bergamoFarMetar, biennoArpa)),
         )!!
+        // Bienno, 232 m above Piancogno, stands for it (20 km and 250 m rule; the replay found Bienno far better than the models
+        // for the Val Camonica floor).
         assertEquals("Bienno Piazze (BS)", summaryMixed.referenceStation?.name)
         assertEquals(1, summaryMixed.nearbyStations.size)
         assertEquals("Bienno Piazze (BS)", summaryMixed.nearbyStations.single().name)
+
+        // Case C: a closer match in height wins (score: distance plus 5 km per 100 m).
+        val darfo = biennoArpa.copy(id = "arpa_lom_100", name = "Darfo Boario Terme (BS)", elevationM = 220.0, distanceKm = 12.0)
+        val summaryNear = NowTelemetryEngine.buildSummary(
+            location = piancogno,
+            nowEpochSec = baseHour,
+            hourlyConsensus = fused.hourly,
+            rawModels = listOf(mIcon2i),
+            airQuality = null,
+            liveTelemetry = RawLiveTelemetry(baseHour, stations = listOf(bergamoFarMetar, biennoArpa, darfo)),
+        )!!
+        assertEquals("Darfo Boario Terme (BS)", summaryNear.referenceStation?.name)
+        assertEquals(2, summaryNear.nearbyStations.size)
     }
 }
