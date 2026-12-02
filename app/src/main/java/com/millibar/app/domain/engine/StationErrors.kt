@@ -31,9 +31,10 @@ object StationErrors {
                 Anchoring.km(site(a), site(n)) <= 5.0 && kotlin.math.abs(n.elevationM!! - a.elevationM!!) <= 50.0
             }
         }
-        // The same physical station from two networks (an ARPA feed and its MeteoHub copy) must not count twice.
+        // The same physical station from two networks (an ARPA feed and its MeteoHub copy) must not count twice. Live check
+        // (Bergamo, Torino, 2 Dec 2026): copies sit within 0.2 km, heights differ by up to 28 m (MeteoHub's come from terrain).
         val unique = ArrayList<LiveStationReading>()
-        for (r in noAirportTwins) if (unique.none { u -> Anchoring.km(site(u), site(r)) <= 0.3 && kotlin.math.abs(u.elevationM!! - r.elevationM!!) <= 30.0 }) unique += r
+        for (r in noAirportTwins) if (unique.none { u -> Anchoring.km(site(u), site(r)) <= 0.3 && kotlin.math.abs(u.elevationM!! - r.elevationM!!) <= 50.0 }) unique += r
         return dropGrossErrors(unique).sortedBy { it.distanceKm }.take(MOST)
     }
 

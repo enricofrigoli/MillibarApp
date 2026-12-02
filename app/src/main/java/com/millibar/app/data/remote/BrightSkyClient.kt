@@ -348,11 +348,11 @@ class BrightSkyClient(
          * DWD's fixed-width list of temperature stations (parser ported from the dev app): id, name, latitude, longitude,
          * height. [activeSince] is a yyyymmdd number; closed stations end before it.
          */
-        fun parseTemperatureStations(text: String, activeSince: Int): List<List<Any>> = text.lineSequence().drop(2).mapNotNull { l ->
+        internal fun parseTemperatureStations(text: String, activeSince: Int): List<DwdTemperatureStation> = text.lineSequence().drop(2).mapNotNull { l ->
             val p = l.trim().split(Regex("\\s+"))
             if (p.size < 7 || (p[2].toIntOrNull() ?: 0) < activeSince) return@mapNotNull null
             val name = l.substring(minOf(61, l.length)).trim().split(Regex("\\s{2,}")).first()
-            listOf(p[0], name, p[4].toDoubleOrNull() ?: return@mapNotNull null, p[5].toDoubleOrNull() ?: return@mapNotNull null, p[3].toDoubleOrNull() ?: return@mapNotNull null)
+            DwdTemperatureStation(p[0], name, p[4].toDoubleOrNull() ?: return@mapNotNull null, p[5].toDoubleOrNull() ?: return@mapNotNull null, p[3].toDoubleOrNull() ?: return@mapNotNull null)
         }.toList()
 
         /** DWD RADARCOMP RV 1x1 km composite covers Germany, Benelux, Switzerland, Austria & N. Alps. */
@@ -364,16 +364,12 @@ class BrightSkyClient(
      * Queries up to 3 active nearby DWD SYNOP stations within 30 km so the Now tab
      * can display spatial microclimate gradients across German cities and valleys.
      */
-    /**
-     * The nearest DWD stations reporting now. The Now tab shows the 3 nearest within 30 km; pooling the stations' current
-     * errors (WeatherFusionEngine) asks for up to 12 within 60 km, as the dev app does, since it needs at least five.
-     */
-    suspend fun fetchNearbySynopStations(lat: Double, lon: Double, maxDistM: Int = 30_000, most: Int = 3): List<LiveStationReading> =
+    suspend fun fetchNearbySynopStations(lat: Double, lon: Double): List<LiveStationReading> =
         withContext(Dispatchers.IO) {
             val sourcesUrl = "https://api.brightsky.dev/sources".toHttpUrl().newBuilder()
                 .addQueryParameter("lat", "%.4f".format(Locale.US, lat))
                 .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
-                .addQueryParameter("max_dist", maxDistM.toString())
+                .addQueryParameter("max_dist", "30000")
                 .build()
 
             val body = executeGet(sourcesUrl.toString()) ?: return@withContext emptyList()
@@ -393,18 +389,18 @@ class BrightSkyClient(
                     Triple(dwdId, sid, o)
                 }
                 .distinctBy { it.first }
-                .take(most)
+                .take(3)
 
-            coroutineScope { activeSources.map { (dwdId, sid, meta) -> async { run fetch@{
+            activeSources.mapNotNull { (dwdId, sid, meta) ->
                 val wUrl = "https://api.brightsky.dev/current_weather".toHttpUrl().newBuilder()
                     .addQueryParameter("source_id", sid.toString())
                     .build()
-                val wBody = executeGet(wUrl.toString()) ?: return@fetch null
+                val wBody = executeGet(wUrl.toString()) ?: return@mapNotNull null
                 val wObj = runCatching {
                     json.parseToJsonElement(wBody).jsonObject["weather"]?.jsonObject
-                }.getOrNull() ?: return@fetch null
+                }.getOrNull() ?: return@mapNotNull null
 
-                val temp = wObj["temperature"]?.jsonPrimitive?.doubleOrNull ?: return@fetch null
+                val temp = wObj["temperature"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
                 val ts = parseEpochSec(wObj["timestamp"]?.jsonPrimitive?.contentOrNull) ?: nowSec
                 LiveStationReading(
                     id = "dwd_$dwdId",
@@ -426,11 +422,8 @@ class BrightSkyClient(
                         ?: wObj["wind_gust_speed_60"]?.jsonPrimitive?.doubleOrNull,
                     pressureMslHpa = wObj["pressure_msl"]?.jsonPrimitive?.doubleOrNull,
                 )
-            } } }.awaitAll().filterNotNull() }
+            }
         }
-
-    /** A DWD station with a temperature sensor, from DWD's own list (Bright Sky's source list does not say what is measured). */
-    private data class DwdTemperatureStation(val id: String, val name: String, val lat: Double, val lon: Double, val heightM: Double)
 
     @Volatile
     private var temperatureStations: Pair<Long, List<DwdTemperatureStation>>? = null
@@ -441,8 +434,8 @@ class BrightSkyClient(
         val text = runCatching {
             httpClient.newCall(req).execute().use { resp -> if (resp.isSuccessful) resp.body?.bytes()?.toString(Charsets.ISO_8859_1) else null }
         }.getOrNull() ?: return temperatureStations?.second.orEmpty()
-        val activeSince = LocalDate.ofInstant(Instant.ofEpochSecond(nowSec), ZoneOffset.UTC).minusDays(5).toString().replace("-", "").toInt()
-        val list = parseTemperatureStations(text, activeSince).map { DwdTemperatureStation(it[0] as String, it[1] as String, it[2] as Double, it[3] as Double, it[4] as Double) }
+        val activeSince = LocalDate.ofEpochDay(Math.floorDiv(nowSec, 86_400L)).minusDays(5).toString().replace("-", "").toInt()
+        val list = parseTemperatureStations(text, activeSince)
         if (list.isNotEmpty()) temperatureStations = nowSec to list
         return list
     }
@@ -501,3 +494,6 @@ class BrightSkyClient(
             .getOrNull()
     }
 }
+
+/** A DWD station with a temperature sensor, from DWD's own list (Bright Sky's source list does not say what is measured). */
+internal data class DwdTemperatureStation(val id: String, val name: String, val lat: Double, val lon: Double, val heightM: Double)

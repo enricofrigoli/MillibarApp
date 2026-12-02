@@ -4,7 +4,6 @@ import com.millibar.app.domain.RegionResolver
 import com.millibar.app.domain.model.AirQualityHourlyPoint
 import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.engine.Merge
-import com.millibar.app.domain.model.EnsembleSpreadPoint
 import com.millibar.app.domain.model.ModelId
 import com.millibar.app.domain.model.PreviousRunHourlyPoint
 import com.millibar.app.domain.model.RawHourlyPoint
@@ -29,7 +28,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
-import kotlin.math.min
 
 class OpenMeteoClient(
     private val httpClient: OkHttpClient,
@@ -361,135 +359,6 @@ class OpenMeteoClient(
             sourceLabel = "Open-Meteo Previous Runs (-24h / -48h)",
             points = points,
         )
-    }
-
-    /**
-     * Fetches multi-scale ensemble members:
-     * - Inside Central Europe / Alps: DWD ICON-D2-EPS (2.2 km, 20 members, 0–48h) +
-     *   ECMWF IFS (51 members) + ECMWF AIFS-ENS (51 AI members)
-     * - Outside ICON-D2 domain: ECMWF IFS + ECMWF AIFS-ENS
-     * Computes blended p10/p90 temperature bands and precipitation probabilities.
-     */
-    suspend fun fetchEnsembleSpread(
-        lat: Double,
-        lon: Double,
-        forecastDays: Int = 10,
-        elevationM: Double? = null,
-    ): Map<Long, EnsembleSpreadPoint> = withContext(Dispatchers.IO) {
-        val inIconD2Domain = lat in 44.0..56.0 && lon in 4.0..17.5
-        val primaryModels = if (inIconD2Domain) {
-            "icon_d2,ecmwf_ifs025,ecmwf_aifs025"
-        } else {
-            "ecmwf_ifs025,ecmwf_aifs025"
-        }
-        val parsed = fetchEnsembleInternal(lat, lon, forecastDays, primaryModels, elevationM)
-        if (parsed.isNotEmpty()) return@withContext parsed
-        // Graceful fallback to pure ECMWF IFS if multi-model ensemble request fails
-        fetchEnsembleInternal(lat, lon, forecastDays, "ecmwf_ifs025", elevationM)
-    }
-
-    private fun fetchEnsembleInternal(
-        lat: Double,
-        lon: Double,
-        forecastDays: Int,
-        modelsParam: String,
-        elevationM: Double? = null,
-    ): Map<Long, EnsembleSpreadPoint> {
-        val builder = "https://ensemble-api.open-meteo.com/v1/ensemble".toHttpUrl().newBuilder()
-            .addQueryParameter("latitude", "%.4f".format(Locale.US, lat))
-            .addQueryParameter("longitude", "%.4f".format(Locale.US, lon))
-            .addQueryParameter("hourly", "temperature_2m,precipitation")
-            .addQueryParameter("models", modelsParam)
-            .addQueryParameter("forecast_days", forecastDays.toString())
-            .addQueryParameter("timeformat", "unixtime")
-            .addQueryParameter("timezone", "UTC")
-        if (elevationM != null && elevationM > -400.0) {
-            builder.addQueryParameter("elevation", kotlin.math.round(elevationM).toInt().toString())
-        }
-
-        val body = executeGet(builder.build().toString()) ?: return emptyMap()
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return emptyMap()
-        if (root["error"]?.jsonPrimitive?.contentOrNull == "true") return emptyMap()
-
-        val hourly = root["hourly"]?.jsonObject ?: return emptyMap()
-        val times = hourly["time"]?.jsonArray?.mapNotNull { it.jsonPrimitive.longOrNull }
-            ?: return emptyMap()
-
-        val d2TempMembers = mutableListOf<List<Double?>>()
-        val globalTempMembers = mutableListOf<List<Double?>>()
-        val d2PrecipMembers = mutableListOf<List<Double?>>()
-        val globalPrecipMembers = mutableListOf<List<Double?>>()
-
-        for ((key, el) in hourly.entries) {
-            when {
-                key.startsWith("temperature_2m") -> {
-                    val arr = parseArray(el.jsonArray)
-                    if (key.contains("icon_d2")) d2TempMembers += arr else globalTempMembers += arr
-                }
-                key.startsWith("precipitation") -> {
-                    val arr = parseArray(el.jsonArray)
-                    if (key.contains("icon_d2")) d2PrecipMembers += arr else globalPrecipMembers += arr
-                }
-            }
-        }
-
-        if (d2TempMembers.isEmpty() && globalTempMembers.isEmpty() &&
-            d2PrecipMembers.isEmpty() && globalPrecipMembers.isEmpty()
-        ) {
-            return emptyMap()
-        }
-
-        val result = HashMap<Long, EnsembleSpreadPoint>(times.size)
-        for (i in times.indices) {
-            val d2T = d2TempMembers.mapNotNull { it.getOrNull(i) }.sorted()
-            val globT = globalTempMembers.mapNotNull { it.getOrNull(i) }.sorted()
-            val d2P = d2PrecipMembers.mapNotNull { it.getOrNull(i) }.sorted()
-            val globP = globalPrecipMembers.mapNotNull { it.getOrNull(i) }.sorted()
-
-            if (d2T.isEmpty() && globT.isEmpty() && d2P.isEmpty() && globP.isEmpty()) continue
-
-            val tempP10 = blendQuantile(d2T, globT, 0.10)
-            val tempP90 = blendQuantile(d2T, globT, 0.90)
-            val precipProb = blendPrecipProb(d2P, globP)
-            val precipP90 = blendQuantile(d2P, globP, 0.90)
-
-            result[times[i]] = EnsembleSpreadPoint(
-                epochHour = times[i],
-                tempP10 = tempP10,
-                tempP90 = tempP90,
-                precipProbPct = precipProb,
-                precipP90Mm = precipP90,
-            )
-        }
-        return result
-    }
-
-    private fun blendQuantile(d2Sorted: List<Double>, globSorted: List<Double>, q: Double): Double? {
-        val hasD2 = d2Sorted.size >= 5
-        val hasGlob = globSorted.size >= 3
-        return when {
-            hasD2 && hasGlob -> 0.60 * quantileSorted(d2Sorted, q) + 0.40 * quantileSorted(globSorted, q)
-            hasD2 -> quantileSorted(d2Sorted, q)
-            hasGlob -> quantileSorted(globSorted, q)
-            else -> (d2Sorted + globSorted).sorted().takeIf { it.size >= 3 }?.let { quantileSorted(it, q) }
-        }
-    }
-
-    private fun blendPrecipProb(d2Sorted: List<Double>, globSorted: List<Double>): Double? {
-        val hasD2 = d2Sorted.size >= 5
-        val hasGlob = globSorted.size >= 3
-        val d2Pop = if (hasD2) (d2Sorted.count { it >= 0.2 }.toDouble() / d2Sorted.size) * 100.0 else null
-        val globPop = if (hasGlob) (globSorted.count { it >= 0.2 }.toDouble() / globSorted.size) * 100.0 else null
-        return when {
-            d2Pop != null && globPop != null -> 0.60 * d2Pop + 0.40 * globPop
-            d2Pop != null -> d2Pop
-            globPop != null -> globPop
-            else -> {
-                val all = d2Sorted + globSorted
-                all.takeIf { it.isNotEmpty() }?.let { (it.count { mm -> mm >= 0.2 }.toDouble() / it.size) * 100.0 }
-            }
-        }
     }
 
     /**
@@ -827,12 +696,4 @@ class OpenMeteoClient(
 
     private fun parseArray(arr: JsonArray): List<Double?> =
         arr.map { it.jsonPrimitive.doubleOrNull }
-
-    private fun quantileSorted(sorted: List<Double>, q: Double): Double {
-        val pos = q.coerceIn(0.0, 1.0) * (sorted.size - 1)
-        val lo = pos.toInt()
-        val hi = min(lo + 1, sorted.size - 1)
-        val frac = pos - lo
-        return sorted[lo] * (1.0 - frac) + sorted[hi] * frac
-    }
 }
