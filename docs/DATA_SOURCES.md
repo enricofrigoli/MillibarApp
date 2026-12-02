@@ -10,7 +10,7 @@ All Open-Meteo requests pass explicit `&elevation=<elevationM>` (where applicabl
 
 | Purpose | Endpoint | Client | Key Parameters & Notes |
 | --- | --- | --- | --- |
-| Multi-model hourly NWP (10 days + past 24h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=...` (every name of every distinct model; twins merged per `ModelId`), `past_hours=24`, `timezone=auto`, `elevation=...` |
+| Multi-model hourly NWP (10 days + past 24h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=...` (every name of every distinct model; twins merged per `ModelId`), 15 hourly variables including `sunshine_duration`, `past_hours=24`, `timezone=auto`, `elevation=...` |
 | Model temperature at pooled stations | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient.fetchTemperatureAtStations` | One multi-location call per live refresh: the stations' own coordinates and heights, `temperature_2m`, `past_hours=4`, `forecast_hours=2` |
 | 15-minute hyper-short NWP (6h) | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `minutely_15=...`, `forecast_minutely_15=32`, `elevation=...` |
 | Past 24h / 72h analysis ground-truth | `https://api.open-meteo.com/v1/forecast` | `OpenMeteoClient` | `models=best_match`, `past_days=3`, `elevation=...` |

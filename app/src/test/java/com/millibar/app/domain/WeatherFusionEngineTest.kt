@@ -211,6 +211,24 @@ class WeatherFusionEngineTest {
         assertEquals(median(listOf(12.0, 9.6, 7.2, 4.8, 0.0, 0.0)), d.precipExpectedSumMm, 0.01)
     }
 
+    @Test
+    fun dailySunshineIsTheModelsMedianTimesTheMeasuredShare() {
+        // Three models with 20, 30 and 40 minutes of sun in every hour: the median day has 12 h, the shipped factor cuts it.
+        val zone = java.time.ZoneId.of("Europe/Rome")
+        val start = java.time.LocalDate.of(2026, 6, 10).atStartOfDay(zone).toEpochSecond()
+        fun m(id: ModelId, sunMinutes: Double, hours: Int = 72) = RawModelForecast(id, start, timezoneId = "Europe/Rome",
+            points = (0 until hours).map { RawHourlyPoint(start + it * 3600L, temperature2m = 18.0, sunshineSec = sunMinutes * 60) })
+        val now = start - 86_400L
+        val fused = WeatherFusionEngine.fuse(milan, now, listOf(m(ModelId.ICON_2I, 20.0), m(ModelId.ECMWF_IFS, 30.0), m(ModelId.GFS, 40.0)))
+        val d = fused.daily.first { it.dateIso == "2026-06-11" }
+        val mid = ((start + 86_400L - now) + (start + 2 * 86_400L - 3600L - now)) / 2.0 / 86_400.0
+        assertEquals(12.0 * com.millibar.app.domain.engine.Statistics.shipped.sunshineFactor(mid)!!, d.sunshineHours!!, 1e-6)
+        assertTrue("the models show too much sun", d.sunshineHours!! < 12.0)
+        // A day only one model covers in full has no figure.
+        val one = WeatherFusionEngine.fuse(milan, now, listOf(m(ModelId.ICON_2I, 20.0), m(ModelId.ECMWF_IFS, 30.0, hours = 30)))
+        assertEquals(null, one.daily.first { it.dateIso == "2026-06-11" }.sunshineHours)
+    }
+
     private fun median(v: List<Double>) = v.sorted().let { (it[it.size / 2 - 1] + it[it.size / 2]) / 2 }
 
     @Test

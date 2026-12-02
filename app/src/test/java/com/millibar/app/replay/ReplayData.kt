@@ -49,6 +49,15 @@ fun loadStations(dir: File): List<Stn> = dir.listFiles { f -> f.name.startsWith(
         o.getValue("h").jsonPrimitive.double, o.getValue("grp").jsonPrimitive.content, obs)
 }
 
+/** Archive files carry the old Open-Meteo names: one run resampled (dev app Phase 0, 3a), so they stand in for the Native ones. */
+fun archiveModelName(openMeteoName: String) = when (openMeteoName) {
+    "dwd_icon_d2_native", "icon_d2" -> "icon_d2"
+    "dwd_icon_eu_native", "icon_eu" -> "icon_eu"
+    "dwd_icon_global_native" -> "icon_global"
+    "gfs_seamless" -> "gfs_global"
+    else -> openMeteoName
+}
+
 /** model (archive name) -> variable (Open-Meteo name) -> lead day -> hourly values on the axis (NaN where missing). */
 typealias Fc = Map<String, Map<String, Map<Int, FloatArray>>>
 

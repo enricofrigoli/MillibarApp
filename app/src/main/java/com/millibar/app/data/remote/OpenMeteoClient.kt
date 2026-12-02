@@ -50,6 +50,8 @@ class OpenMeteoClient(
         "freezing_level_height",
         "pressure_msl",
         "cape",
+        // Seconds of sunshine in the hour, for the daily sunshine hours (dev app Phase 0, 6i).
+        "sunshine_duration",
     ).joinToString(",")
 
     suspend fun fetchMultiModelForecast(
@@ -115,6 +117,7 @@ class OpenMeteoClient(
             val freezing = readDoubleArray(hourly, "freezing_level_height$suffix")
             val pressure = readDoubleArray(hourly, "pressure_msl$suffix")
             val cape = readDoubleArray(hourly, "cape$suffix")
+            val sunshine = readDoubleArray(hourly, "sunshine_duration$suffix")
             val isDayArr = readDoubleArray(hourly, "is_day$suffix") ?: readDoubleArray(hourly, "is_day")
 
             val points = times.indices.mapNotNull { idx ->
@@ -139,6 +142,7 @@ class OpenMeteoClient(
                     freezingLevelM = freezing?.getOrNull(idx),
                     pressureMslHpa = pressure?.getOrNull(idx),
                     capeJKg = cape?.getOrNull(idx),
+                    sunshineSec = sunshine?.getOrNull(idx),
                     isDay = (isDayArr?.getOrNull(idx) ?: 1.0) >= 0.5,
                 )
             }

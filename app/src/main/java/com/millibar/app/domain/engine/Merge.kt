@@ -30,6 +30,7 @@ object Merge {
                 freezingLevelM = first { it.freezingLevelM },
                 pressureMslHpa = first { it.pressureMslHpa },
                 capeJKg = first { it.capeJKg },
+                sunshineSec = first { it.sunshineSec },
                 isDay = pts.first().isDay,
             )
         }

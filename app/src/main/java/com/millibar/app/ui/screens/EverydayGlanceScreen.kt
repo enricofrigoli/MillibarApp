@@ -597,6 +597,7 @@ private fun DailyOutlookRow(
         }
 
         val hasSubRow = day.disagreementNote != null ||
+            day.sunshineHours != null ||
             day.precipExpectedSumMm >= 0.5 ||
             day.snowfallSumCm >= 0.5 ||
             significantTempTrend != null ||
@@ -607,6 +608,14 @@ private fun DailyOutlookRow(
                 modifier = Modifier.fillMaxWidth().padding(start = 72.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // Hours of sunshine, corrected for the models' known excess (domain/engine/Sunshine).
+                day.sunshineHours?.let { h ->
+                    Text(
+                        text = if (h < 1.0) "☀ <1 h" else "☀ ${h.roundToInt()} h",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (day.snowfallSumCm >= 0.5) {
                     Text(
                         text = "❄ ${"%.0f".format(day.snowfallSumCm)} cm",

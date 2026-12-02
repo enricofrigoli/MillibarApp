@@ -386,6 +386,8 @@ data class RawHourlyPoint(
     val freezingLevelM: Double? = null,
     val pressureMslHpa: Double? = null,
     val capeJKg: Double? = null,
+    /** Seconds of sunshine in the hour that ends at [epochHour]. */
+    val sunshineSec: Double? = null,
     val isDay: Boolean = true,
 )
 
@@ -979,6 +981,8 @@ data class DailyConsensusPoint(
     val disagreementNote: String? = null,
     val tempTrend24hDeltaC: Double? = null,
     val precipTrend24hDeltaMm: Double? = null,
+    /** Hours of sunshine in the local day (see domain/engine/Sunshine). Null where fewer than two models cover the whole day. */
+    val sunshineHours: Double? = null,
 )
 
 @Immutable

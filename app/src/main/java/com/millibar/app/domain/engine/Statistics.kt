@@ -33,6 +33,9 @@ interface ModelKnowledge {
 
     /** Chance of a wet day (see [Statistics.rainChance]). Null without calibration figures. */
     fun rainChance(share: Double, meanMm: Double, leadDays: Double): RainChance? = null
+
+    /** Measured over modelled daily sunshine (see [Statistics.sunshineFactor]). Null: the models' sunshine as it is. */
+    fun sunshineFactor(leadDays: Double): Double? = null
 }
 
 /** [p]: chance of at least [eventMm] in the local day. [checked]: false beyond the lead times that were measured. */
@@ -53,6 +56,8 @@ class Statistics private constructor(
     /** Logistic regression of a wet day on [1, share of models with at least [rainEvent] mm, cube root of their mean amount], per lead day. */
     private val rain: Map<Int, DoubleArray> = emptyMap(),
     private val rainEvent: Double = 1.0,
+    /** Measured over modelled daily sunshine, per lead day. */
+    private val sunshine: Map<Int, Double> = emptyMap(),
     val version: String = "",
 ) : ModelKnowledge {
     /** Models that exist everywhere. Their mean squared error measures how difficult a station is. */
@@ -130,6 +135,20 @@ class Statistics private constructor(
         return RainChance(p(rain.getValue(lo)) * (1 - f) + p(rain.getValue(hi)) * f, rainEvent, leadDays <= rain.keys.max() + 0.5)
     }
 
+    /**
+     * The models' daily sunshine times this is what was measured. The dev app found that the median of the models showed
+     * about 45% too much sunshine at 13 German stations, in every month and at every station, while their radiation was only
+     * 3% too high: most of it comes from how sunshine is derived from radiation, the same for every model and place. Fitted
+     * on all 13 with each station scored by the others' figure, the error was 19%, 26% and 29% smaller at 1, 3 and 5 days and
+     * smaller at all 13; at 16 Austrian and Swiss stations it never saw, 28%, 32% and 33% smaller and smaller at all 16 (dev app
+     * analysis/phase0/eu_w.py). Not checked in Italy. Before the first measured lead its figure is used, and so after the last.
+     */
+    override fun sunshineFactor(leadDays: Double): Double? {
+        if (sunshine.isEmpty()) return null
+        val (lo, hi, f) = bracket(sunshine.keys.sorted(), leadDays)
+        return sunshine.getValue(lo) * (1 - f) + sunshine.getValue(hi) * f
+    }
+
     /** Beyond seven days the figures of the seventh day are used. They were not measured further out. */
     override fun spread(v: WeatherVariable, lat: Double, lon: Double, leadDays: Double): SpreadModel? {
         val p = byVariable[v] ?: return null
@@ -185,6 +204,7 @@ class Statistics private constructor(
                 r.getValue("models").jsonArray.map { it.jsonPrimitive.content }, sites, variables, sites.size,
                 (rain?.get("leads") as? JsonObject)?.entries?.associate { (l, c) -> l.toInt() to c.jsonArray.map { it.jsonPrimitive.double }.toDoubleArray() }.orEmpty(),
                 rain?.get("event_mm")?.jsonPrimitive?.double ?: 1.0,
+                ((r["sunshine"] as? JsonObject)?.get("factor") as? JsonObject)?.entries?.associate { (l, x) -> l.toInt() to x.jsonPrimitive.double }.orEmpty(),
                 listOfNotNull(r["version"]?.jsonPrimitive?.content, r["made"]?.jsonPrimitive?.content).joinToString(" · "),
             )
         }

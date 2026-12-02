@@ -6,6 +6,7 @@ import com.millibar.app.domain.engine.ModelKnowledge
 import com.millibar.app.domain.engine.Site
 import com.millibar.app.domain.engine.SpreadModel
 import com.millibar.app.domain.engine.Statistics
+import com.millibar.app.domain.engine.Sunshine
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.AirQualitySnapshot
 import com.millibar.app.domain.model.CurrentObservation
@@ -597,6 +598,8 @@ object WeatherFusionEngine {
                     if (v.all { it != null }) v.maxOf { it!! } else null
                 }
                 val maxGust = if (ownHighest.size >= 2) median(ownHighest) else pts.maxOf { it.windGustMedianKmh }
+                // Hours of sunshine: the models' median daily total times the measured share (they show about 45% too much).
+                val sunshineHours = Sunshine.dailyHours(totals { it.sunshineSec?.let { x -> x.coerceIn(0.0, 3600.0) } }, leadMid, k)
 
                 val futureOrAllPts = if (isToday) {
                     pts.filter { it.epochHour >= currentHour }.ifEmpty { pts }
@@ -647,6 +650,7 @@ object WeatherFusionEngine {
                     condition = dominantCondition,
                     highDisagreement = highDisagreement,
                     disagreementNote = note,
+                    sunshineHours = sunshineHours,
                 )
             }
             .take(10)

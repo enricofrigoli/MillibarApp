@@ -41,7 +41,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 * **Run-to-Run Shift Banner (`dProg/dt`):** Surfaces meaningful warmer, cooler, wetter, or drier shifts relative to yesterday's model runs.
 * **Contextual 6-Hour Hyper-Short Nowcast (15-Min):** Automatically promoted when precipitation or gusts `≥ 45 km/h` are expected, fusing 15-minute high-res NWP with live 5-min DWD 1 km radar (Germany) or optional 1-min Rainbow.ai radar (all of Europe).
 * **36-Hour Confidence Chart:** Zero-allocation `drawWithCache` canvas showing consensus temperature, shaded calibrated 80% uncertainty range (fitted on observed errors), and conditional vs. peak precipitation bars.
-* **10-Day Outlook:** City-local calendar grouping (retained up to `23:59` local time), calibrated daily chance of at least 1 mm, per-model 24h precipitation sum medians (no scattered-shower zeroing), snowfall totals, model-split notes, and `dProg/dt` trend chips.
+* **10-Day Outlook:** City-local calendar grouping (retained up to `23:59` local time), calibrated daily chance of at least 1 mm, per-model 24h precipitation sum medians (no scattered-shower zeroing), snowfall totals, daily sunshine hours corrected for the models' measured excess, model-split notes, and `dProg/dt` trend chips.
 * **100% Offline Sun, Mountain Horizon & Moon Card:** Exact NOAA / Jean Meeus sunrise, solar noon, sunset, civil twilight, golden hour, daily daylight delta vs. yesterday, lunar phase/illumination, and **30 m Copernicus 3D Mountain Horizon** direct valley-floor sunshine shading.
 
 ### 2. Now Tab (Real-Time Situational Awareness)

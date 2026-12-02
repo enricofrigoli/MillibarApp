@@ -67,13 +67,7 @@ class ReplayTest {
     // ---------------------------------------------------------------- engines
 
     /** Archive files carry the old Open-Meteo names: one run resampled (dev app Phase 0, 3a), so they stand in for the Native ones. */
-    private fun archiveName(openMeteoName: String) = when (openMeteoName) {
-        "dwd_icon_d2_native", "icon_d2" -> "icon_d2"
-        "dwd_icon_eu_native", "icon_eu" -> "icon_eu"
-        "dwd_icon_global_native" -> "icon_global"
-        "gfs_seamless" -> "gfs_global"
-        else -> openMeteoName
-    }
+    private fun archiveName(openMeteoName: String) = archiveModelName(openMeteoName)
 
     /** The names the current client requests for a model, first used, the rest filling gaps. */
     private fun namesOf(id: ModelId): List<String> = id.openMeteoNames

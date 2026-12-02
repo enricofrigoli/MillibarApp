@@ -82,6 +82,9 @@ Simple arithmetic averaging turns a sharp 10 mm convective shower with 1-hour ti
 ### 3.5 Clouds, Radiation & Freezing Level
 Cloud cover, solar radiation and freezing level are the median of the members (dev app; replay: clouds and radiation better than v0.1.1's weighted mean in every area). When members split into `≤ 20%` and `≥ 80%` cloud (Po Valley and basin stratus), `cloudBimodalFogRisk` is still set and lowers the confidence score, but the value is no longer taken from the single highest-resolution model.
 
+### 3.5a Daily Sunshine Hours
+Each day of the 10-day outlook shows hours of sunshine (`☀ 6 h`): the median of the models' daily totals of `sunshine_duration`, each model counted only where it covers every hour of the local day (at least two models), times a measured share from the shipped statistics (`0.69` at 1 day, `0.64` at 3, `0.60` at 5; between them interpolated, outside them the nearest). The models show about 45% too much sunshine everywhere while their radiation is only 3% too high: the excess comes from how sunshine is derived from radiation (dev app Phase 0, 6i). Replay (Dec 2026, `SunshineReplayTest`), mean absolute error of the daily hours: Austria −25/−28/−30% and Switzerland −30/−30/−31% at 1/3/5 days (16 stations the fit never saw, every one better, bias from +2.8–3.8 h to about 0), Germany −12 to −34% (14 stations, mostly the ones the factor was fitted on; all better at 3 and 5 days, 12 of 14 at 1 day: not München-Stadt and Weihenstephan-Dürnast). Not checked in Italy.
+
 ### 3.6 Wet-Bulb Snow Phase, Apparent Temp & Condition Synthesis
 * **Wet-Bulb Temperature ($T_w$):** Stull (2011) empirical formula from merged $(\hat{T}, \text{RH})$. Snow phase triggers when $T_w \le 0.8^\circ\text{C}$ or freezing level $\le z_{\text{city}} + 200\text{ m}$.
 * **Apparent Temperature:** Australian BOM / Steadman formula incorporating water vapor pressure and wind chill.

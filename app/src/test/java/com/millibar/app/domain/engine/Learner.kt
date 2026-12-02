@@ -101,6 +101,7 @@ class Learned(val madeEpochSec: Long, val fromEpochSec: Long, val stations: List
 /** Shipped figures and the phone's own, every station counting the same (dev app Phase 0, 6d). */
 class LocalKnowledge(private val shipped: Statistics, private val learned: Learned?) : ModelKnowledge {
     override fun rainChance(share: Double, meanMm: Double, leadDays: Double) = shipped.rainChance(share, meanMm, leadDays)
+    override fun sunshineFactor(leadDays: Double) = shipped.sunshineFactor(leadDays)
 
     override fun weights(v: WeatherVariable, available: List<String>, leadDays: Double): Map<String, Double>? {
         if (learned == null || v != WeatherVariable.TEMPERATURE) return shipped.weights(v, available, leadDays)
