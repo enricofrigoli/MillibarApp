@@ -60,14 +60,16 @@ class OpenMeteoClient(
         forecastDays: Int = 10,
         elevationM: Double? = null,
     ): List<RawModelForecast> = withContext(Dispatchers.IO) {
-        val omModels = models.filter { it.openMeteoParam != null }
+        val omModels = models.filter { it.openMeteoNames.isNotEmpty() }
         if (omModels.isEmpty()) return@withContext emptyList()
+        val names = omModels.flatMap { it.openMeteoNames }.distinct()
+        require(names.none { it == "best_match" || it == "icon_d2" || it.endsWith("_seamless") }) { "mixtures are never requested" }
 
         val builder = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
             .addQueryParameter("latitude", "%.4f".format(Locale.US, lat))
             .addQueryParameter("longitude", "%.4f".format(Locale.US, lon))
             .addQueryParameter("hourly", hourlyVars)
-            .addQueryParameter("models", omModels.mapNotNull { it.openMeteoParam }.joinToString(","))
+            .addQueryParameter("models", names.joinToString(","))
             .addQueryParameter("past_hours", "24")
             .addQueryParameter("forecast_days", forecastDays.toString())
             .addQueryParameter("timeformat", "unixtime")
@@ -90,10 +92,10 @@ class OpenMeteoClient(
         val timezoneId = root["timezone"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "GMT" }
         val nowSec = System.currentTimeMillis() / 1000L
 
-        omModels.mapNotNull { model ->
-            val suffix = if (omModels.size > 1) "_${model.openMeteoParam}" else ""
+        val byName: Map<String, List<RawHourlyPoint>> = names.mapNotNull { name ->
+            val suffix = if (names.size > 1) "_$name" else ""
             val temps = readDoubleArray(hourly, "temperature_2m$suffix")
-                ?: if (omModels.size == 1) readDoubleArray(hourly, "temperature_2m") else null
+                ?: if (names.size == 1) readDoubleArray(hourly, "temperature_2m") else null
             if (temps == null) return@mapNotNull null
 
             val dewPoints = readDoubleArray(hourly, "dew_point_2m$suffix")
@@ -141,7 +143,13 @@ class OpenMeteoClient(
                     isDay = (isDayArr?.getOrNull(idx) ?: 1.0) >= 0.5,
                 )
             }
-            if (points.isEmpty()) null
+            if (points.isEmpty()) null else name to points
+        }.toMap()
+
+        omModels.mapNotNull { model ->
+            val parts = model.openMeteoNames.mapNotNull { byName[it] }
+            val points = mergeNames(parts)
+            if (points.none { it.temperature2m != null }) null
             else RawModelForecast(
                 modelId = model,
                 fetchedAtEpochSec = nowSec,
@@ -149,6 +157,40 @@ class OpenMeteoClient(
                 timezoneId = timezoneId,
                 points = points,
             )
+        }
+    }
+
+    companion object {
+        /**
+         * One forecast from several names of the same run: for each hour and variable the first name that has a value wins.
+         * AROME HD lacks clouds, pressure and radiation that plain AROME has; ICON global continues ICON-EU after 120 h.
+         */
+        fun mergeNames(parts: List<List<RawHourlyPoint>>): List<RawHourlyPoint> {
+            if (parts.size <= 1) return parts.firstOrNull().orEmpty()
+            val indexed = parts.map { p -> p.associateBy { it.epochHour } }
+            return indexed.flatMap { it.keys }.toSortedSet().map { h ->
+                val pts = indexed.mapNotNull { it[h] }
+                fun <T> first(f: (RawHourlyPoint) -> T?): T? = pts.firstNotNullOfOrNull(f)
+                RawHourlyPoint(
+                    epochHour = h,
+                    temperature2m = first { it.temperature2m },
+                    dewPoint2m = first { it.dewPoint2m },
+                    relativeHumidity2m = first { it.relativeHumidity2m },
+                    precipitationMm = first { it.precipitationMm },
+                    precipitationProbPct = first { it.precipitationProbPct },
+                    snowfallCm = first { it.snowfallCm },
+                    snowDepthCm = first { it.snowDepthCm },
+                    windSpeed10mKmh = first { it.windSpeed10mKmh },
+                    windDirection10mDeg = first { it.windDirection10mDeg },
+                    windGusts10mKmh = first { it.windGusts10mKmh },
+                    cloudCoverPct = first { it.cloudCoverPct },
+                    solarRadiationWm2 = first { it.solarRadiationWm2 },
+                    freezingLevelM = first { it.freezingLevelM },
+                    pressureMslHpa = first { it.pressureMslHpa },
+                    capeJKg = first { it.capeJKg },
+                    isDay = pts.first().isDay,
+                )
+            }
         }
     }
 
@@ -162,7 +204,7 @@ class OpenMeteoClient(
         models: List<ModelId>,
         elevationM: Double? = null,
     ): List<RawMinutely15ModelSeries> = withContext(Dispatchers.IO) {
-        val m15Models = models.filter { it.supportsMinutely15 && it.openMeteoParam != null }
+        val m15Models = models.filter { it.supportsMinutely15 && it.minutely15Param != null }
         val builder = "https://api.open-meteo.com/v1/forecast".toHttpUrl().newBuilder()
             .addQueryParameter("latitude", "%.4f".format(Locale.US, lat))
             .addQueryParameter("longitude", "%.4f".format(Locale.US, lon))
@@ -178,7 +220,7 @@ class OpenMeteoClient(
         }
 
         if (m15Models.isNotEmpty()) {
-            builder.addQueryParameter("models", m15Models.mapNotNull { it.openMeteoParam }.joinToString(","))
+            builder.addQueryParameter("models", m15Models.mapNotNull { it.minutely15Param }.joinToString(","))
         }
 
         val body = executeGet(builder.build().toString()) ?: return@withContext emptyList()
@@ -215,7 +257,7 @@ class OpenMeteoClient(
         }
 
         m15Models.mapNotNull { model ->
-            val suffix = if (m15Models.size > 1) "_${model.openMeteoParam}" else ""
+            val suffix = if (m15Models.size > 1) "_${model.minutely15Param}" else ""
             val temps = readDoubleArray(m15, "temperature_2m$suffix")
                 ?: if (m15Models.size == 1) readDoubleArray(m15, "temperature_2m") else null
             val precs = readDoubleArray(m15, "precipitation$suffix")

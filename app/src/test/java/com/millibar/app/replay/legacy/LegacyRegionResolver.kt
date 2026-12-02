@@ -198,6 +198,7 @@ object LegacyRegionResolver {
                 ModelId.ICON_EU -> 0.10
                 ModelId.GFS -> 0.05
                 ModelId.GOOGLE_WEATHER -> 0.0
+                else -> 0.05
             }
 
             WeatherVariable.FREEZING_LEVEL -> when (modelId) {

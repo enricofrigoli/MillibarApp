@@ -28,95 +28,13 @@ object RegionResolver {
     }
 
     /**
-     * Returns genuinely distinct models covering the requested sub-region
-     * so we avoid hidden double-counting of ECMWF or ICON.
+     * Every distinct Open-Meteo forecast, everywhere: the service answers with empty series outside a model's domain and
+     * those models are dropped, so coverage needs no hand-drawn map (dev app spec 5.1). Twins on other grids are names of
+     * the same [ModelId], never separate entries, so no forecast counts twice.
      */
-    fun openMeteoModelsFor(region: RegionTag, lat: Double, lon: Double): List<ModelId> {
-        val models = mutableListOf<ModelId>()
-        when (region) {
-            RegionTag.DE_NORTH -> {
-                models += listOf(
-                    ModelId.ICON_D2,
-                    ModelId.AROME,
-                    ModelId.HARMONIE_KNMI,
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                )
-            }
-            RegionTag.DE_SOUTH -> {
-                models += listOf(
-                    ModelId.ICON_D2,
-                    ModelId.AROME,
-                    ModelId.C_LAEF,
-                    ModelId.ICON_CH1,
-                    ModelId.ICON_CH2,
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                )
-            }
-            RegionTag.IT_NORTH -> {
-                models += listOf(
-                    ModelId.ICON_2I,
-                    ModelId.AROME,
-                    ModelId.ICON_CH1,
-                    ModelId.ICON_CH2,
-                    ModelId.C_LAEF,
-                    ModelId.ICON_D2,
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                )
-            }
-            RegionTag.IT_CENTRAL -> {
-                models += ModelId.ICON_2I
-                // Météo-France AROME HD domain ends near ~12.6°E & ~39.5°N (covers Tyrrhenian/Rome, excludes Adriatic)
-                if (lon <= 12.6 && lat >= 39.5) {
-                    models += ModelId.AROME
-                }
-                models += listOf(
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                    ModelId.GFS,
-                )
-            }
-            RegionTag.IT_SOUTH -> {
-                models += ModelId.ICON_2I
-                if (lon <= 12.6 && lat >= 39.5) {
-                    models += ModelId.AROME
-                }
-                models += listOf(
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                    ModelId.GFS,
-                )
-            }
-            RegionTag.EU_OTHER -> {
-                if (lat in 43.0..53.5 && lon in -5.0..12.6) {
-                    models += ModelId.AROME
-                }
-                if (lat in 45.0..54.5 && lon in 4.0..16.5) {
-                    models += ModelId.ICON_D2
-                }
-                if (lat in 45.2..48.5 && lon in 5.5..11.5) {
-                    models += listOf(ModelId.ICON_CH1, ModelId.ICON_CH2)
-                }
-                if (lat in 45.8..49.2 && lon in 9.0..17.5) {
-                    models += ModelId.C_LAEF
-                }
-                models += listOf(
-                    ModelId.ECMWF_IFS,
-                    ModelId.ECMWF_AIFS,
-                    ModelId.ICON_EU,
-                    ModelId.GFS,
-                )
-            }
-        }
-        return models.distinct()
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun openMeteoModelsFor(region: RegionTag, lat: Double, lon: Double): List<ModelId> =
+        ModelId.entries.filter { it.openMeteoNames.isNotEmpty() && !it.isBenchmarkOnly }
 
     fun supportsBrightSky(region: RegionTag): Boolean =
         region == RegionTag.DE_NORTH || region == RegionTag.DE_SOUTH
@@ -198,6 +116,7 @@ object RegionResolver {
                 ModelId.ICON_EU -> 0.10
                 ModelId.GFS -> 0.05
                 ModelId.GOOGLE_WEATHER -> 0.0
+                else -> 0.05
             }
 
             WeatherVariable.FREEZING_LEVEL -> when (modelId) {

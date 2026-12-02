@@ -311,10 +311,14 @@ class AuditRemediationTest {
         assertNull(CalibrationEngine.estimateLiveLapseRate(listOf(southSide, northCrest), now))
 
         // Rome (12.50°E) is inside AROME domain; San Nicolò a Tordino (13.79°E, Adriatic) is outside!
+        // Every forecast is requested everywhere; outside a model's domain Open-Meteo answers with empty series, which the client
+        // drops. No hand-drawn domain box (the AROME box at 12.6°E used to cut a model that does answer near the Adriatic).
         val romeModels = RegionResolver.openMeteoModelsFor(RegionTag.IT_CENTRAL, 41.90, 12.50)
         val adriaticModels = RegionResolver.openMeteoModelsFor(RegionTag.IT_CENTRAL, 42.68, 13.79)
         assertTrue(ModelId.AROME in romeModels)
-        assertFalse(ModelId.AROME in adriaticModels)
+        assertEquals(romeModels, adriaticModels)
+        assertFalse(ModelId.GOOGLE_WEATHER in romeModels)
+        assertFalse(ModelId.DWD_MOSMIX in romeModels)
     }
 
     @Test

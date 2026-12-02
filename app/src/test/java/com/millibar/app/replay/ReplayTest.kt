@@ -67,7 +67,7 @@ class ReplayTest {
     }
 
     /** The names the current client requests for a model, first used, the rest filling gaps. */
-    private fun namesOf(id: ModelId): List<String> = listOfNotNull(id.openMeteoParam)
+    private fun namesOf(id: ModelId): List<String> = id.openMeteoNames
 
     /** v0.1.1 requested one name per model. */
     private val legacyNames = mapOf(
