@@ -57,3 +57,12 @@ Extends minute-by-minute 1 km radar precipitation forecasting (`0 → +4h`) acro
    * Toggle **"Future Radar Map Frames (LIVE → +4h)"** ON to append 16 Rainbow.ai `1 km` future radar frames (`+10m` to `+4h`) onto the Live Radar map in the **Now** tab (supports Zoom up to `12`).
    * **Quota-friendly design:** The radar map always opens on the keyless **LIVE** frame (`0` Rainbow tile calls). Rainbow tile calls (~9–12 calls per newly viewed future frame, cached in memory) are only made when you explicitly scrub right past `LIVE` or press **Play**.
 5. Set a custom **Monthly call cap** (e.g., `5,000` or `9,000`) to guarantee you never exceed your free tier; tap **Reset Counters** at the bottom of Settings whenever you want to zero the local monthly tally.
+
+### C. Foreca Weather API (Chance of Rain, Benchmark)
+Shows Foreca's chance of rain next to Millibar's on the **Models** tab (`Millibar vs. Foreca: Chance of Rain` card): every 15 minutes for the next 3 hours and for each of the next 12 hours. It is **never blended** into Millibar's forecast.
+
+1. Sign up for Foreca's free **Freemium** plan at [business.foreca.com](https://business.foreca.com/weather-api/free-weather-api) (2,000 calls/day, non-commercial use, no card) and copy the API key (a long token starting `eyJ…`).
+2. Open Millibar **Settings (⚙) → Foreca Weather API**, paste the key, tap **Test**, then tap **Save**.
+3. Each live refresh (at most every 15 minutes, for the city you are viewing) uses `2` calls: 15-minute steps for 3 hours and hourly steps for 12 hours. The place's coordinates are sent to Foreca.
+4. Foreca counts calls per UTC day, so this card has a **Daily call cap** (default `1,500`, below the free `2,000`).
+5. Foreca deletes free keys left unused for 30 days. If it refuses the key, the card in Settings says so; get a new key and paste it.

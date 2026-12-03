@@ -72,7 +72,7 @@ fun MillibarRootScreen(
     val currentCity = state.locations.firstOrNull { it.id == state.selectedLocationId }
     // Strictly bind displayed forecast to selectedLocationId so stale city data can never appear
     val activeForecast = state.forecast?.takeIf { it.location.id == state.selectedLocationId }
-    val hasActiveByok = state.apiKeysConfig.isGoogleActive || state.apiKeysConfig.isRainbowActive
+    val hasActiveByok = state.apiKeysConfig.isGoogleActive || state.apiKeysConfig.isRainbowActive || state.apiKeysConfig.isForecaActive
     val hasUpdateDot = state.availableUpdate != null
 
     remember(state.activeLangCode) {
@@ -383,6 +383,8 @@ fun MillibarRootScreen(
                 googleTestResult = state.googleKeyTestResult,
                 isTestingRainbow = state.isTestingRainbowKey,
                 rainbowTestResult = state.rainbowKeyTestResult,
+                isTestingForeca = state.isTestingForecaKey,
+                forecaTestResult = state.forecaKeyTestResult,
                 isProcessingBackup = state.isProcessingBackup,
                 backupStatusMessage = state.backupStatusMessage,
                 backupStatusIsError = state.backupStatusIsError,
@@ -400,6 +402,11 @@ fun MillibarRootScreen(
                 onSetRainbowMonthlyCap = viewModel::setRainbowMonthlyCap,
                 onClearRainbowKey = viewModel::clearRainbowAiKey,
                 onTestRainbowKey = viewModel::testRainbowAiKey,
+                onSaveForecaKey = viewModel::saveForecaKey,
+                onToggleForecaEnabled = viewModel::toggleForecaEnabled,
+                onSetForecaDailyCap = viewModel::setForecaDailyCap,
+                onClearForecaKey = viewModel::clearForecaKey,
+                onTestForecaKey = viewModel::testForecaKey,
                 onToggleBackgroundSync = viewModel::setBackgroundSyncEnabled,
                 onExportEncryptedBackup = viewModel::exportEncryptedBackup,
                 onNotifyBackupFileSaved = viewModel::notifyBackupFileSaved,

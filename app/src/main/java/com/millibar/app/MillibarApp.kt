@@ -77,6 +77,7 @@ class MillibarApp : Application() {
             radarMapClient = RadarMapClient(httpClient, json, apiKeysStore),
             googleWeatherClient = GoogleWeatherClient(httpClient, json),
             rainbowAiClient = RainbowAiClient(httpClient, json),
+            forecaClient = com.millibar.app.data.remote.ForecaClient(httpClient, json),
             apiKeysStore = apiKeysStore,
             json = json,
             gitHubUpdateClient = GitHubUpdateClient(httpClient, json),
@@ -105,7 +106,8 @@ class MillibarApp : Application() {
                 while (it.hasNext()) {
                     val u = it.next()
                     if (u.contains("googleapis.com", ignoreCase = true) ||
-                        u.contains("rainbow.ai", ignoreCase = true)
+                        u.contains("rainbow.ai", ignoreCase = true) ||
+                        u.contains("foreca.net", ignoreCase = true)
                     ) {
                         it.remove()
                     }

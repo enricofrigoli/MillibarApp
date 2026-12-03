@@ -32,6 +32,14 @@ data class ApiKeysConfigSnapshot(
     val rainbowMapTilesEnabled: Boolean = false,
     val rainbowMonthCalls: Int = 0,
     val rainbowMonthlyCap: Int = DEFAULT_MONTHLY_CAP,
+    val hasForecaKey: Boolean = false,
+    val maskedForecaKey: String = "",
+    val forecaEnabled: Boolean = true,
+    /** Foreca's free plan counts calls per UTC day (2,000), so its cap is daily. */
+    val forecaDayCalls: Int = 0,
+    val forecaDailyCap: Int = DEFAULT_FORECA_DAILY_CAP,
+    /** The last refresh found the key refused (Foreca deletes free keys after 30 days unused). */
+    val forecaKeyRefused: Boolean = false,
     val backgroundSyncEnabled: Boolean = false,
     val languagePref: AppLanguagePref = AppLanguagePref.SYSTEM,
     val autoCheckUpdates: Boolean = true,
@@ -47,14 +55,19 @@ data class ApiKeysConfigSnapshot(
     val isRainbowMapTilesActive: Boolean
         get() = isRainbowActive && rainbowMapTilesEnabled
 
+    val isForecaActive: Boolean
+        get() = hasForecaKey && forecaEnabled && forecaDayCalls < forecaDailyCap
+
     companion object {
         const val DEFAULT_MONTHLY_CAP = 8_000
+        /** Below the free plan's 2,000 a day, leaving room for the key test and other devices. */
+        const val DEFAULT_FORECA_DAILY_CAP = 1_500
     }
 }
 
 /**
  * Hardware-backed Android Keystore (AES-256-GCM) encrypted storage for optional personal BYOK API keys
- * (Google Weather API & Rainbow.ai).
+ * (Google Weather API, Rainbow.ai & Foreca).
  * - Synchronized read-modify-write quota tracking so parallel radar tile loads never drop increments.
  * - Stores non-sensitive masked key previews separately so UI snapshots & quota increments run in O(1)
  *   without main-thread Android Keystore Binder IPC calls.
@@ -77,6 +90,12 @@ class ApiKeysStore(context: Context) {
     @Volatile
     private var rainbowPlainLoaded: Boolean = false
 
+    @Volatile
+    private var cachedForecaPlain: String? = null
+
+    @Volatile
+    private var forecaPlainLoaded: Boolean = false
+
     private val _config = MutableStateFlow(readSnapshotLocked())
     val config: StateFlow<ApiKeysConfigSnapshot> = _config.asStateFlow()
 
@@ -90,9 +109,25 @@ class ApiKeysStore(context: Context) {
         loadRawRainbowKeyLocked()
     }
 
+    fun getForecaKey(): String? = synchronized(lock) {
+        if (!prefs.getBoolean(KEY_FORECA_ENABLED, true)) return null
+        loadRawForecaKeyLocked()
+    }
+
     /** Used only when user explicitly exports an encrypted .mbar backup with "Include API keys" checked. */
     fun peekRawKeysForBackup(): Pair<String?, String?> = synchronized(lock) {
         loadRawGoogleKeyLocked() to loadRawRainbowKeyLocked()
+    }
+
+    /** As [peekRawKeysForBackup], for the Foreca key. */
+    fun peekRawForecaKeyForBackup(): String? = synchronized(lock) { loadRawForecaKeyLocked() }
+
+    private fun loadRawForecaKeyLocked(): String? {
+        if (!forecaPlainLoaded) {
+            cachedForecaPlain = decrypt(prefs.getString(KEY_FORECA_ENC, null))?.takeIf { it.isNotBlank() }
+            forecaPlainLoaded = true
+        }
+        return cachedForecaPlain
     }
 
     private fun loadRawGoogleKeyLocked(): String? {
@@ -123,6 +158,64 @@ class ApiKeysStore(context: Context) {
         snap.hasRainbowAiKey &&
             snap.rainbowAiEnabled &&
             (snap.rainbowMonthCalls + callsNeeded) <= snap.rainbowMonthlyCap
+    }
+
+    fun hasForecaQuotaRemaining(callsNeeded: Int = 2): Boolean = synchronized(lock) {
+        val snap = readSnapshotLocked()
+        snap.hasForecaKey && snap.forecaEnabled && (snap.forecaDayCalls + callsNeeded) <= snap.forecaDailyCap
+    }
+
+    fun saveForecaKey(rawKey: String): Boolean = synchronized(lock) {
+        val trimmed = rawKey.trim()
+        val editor = prefs.edit().putBoolean(KEY_FORECA_REFUSED, false)
+        if (trimmed.isEmpty()) {
+            editor.remove(KEY_FORECA_ENC).remove(KEY_FORECA_MASKED)
+            cachedForecaPlain = null
+            forecaPlainLoaded = true
+        } else {
+            val enc = encrypt(trimmed) ?: return false
+            editor.putString(KEY_FORECA_ENC, enc)
+            editor.putString(KEY_FORECA_MASKED, maskKey(trimmed))
+            editor.putBoolean(KEY_FORECA_ENABLED, true)
+            cachedForecaPlain = trimmed
+            forecaPlainLoaded = true
+        }
+        editor.apply()
+        refreshStateLocked()
+        true
+    }
+
+    fun setForecaEnabled(enabled: Boolean) = synchronized(lock) {
+        prefs.edit().putBoolean(KEY_FORECA_ENABLED, enabled).apply()
+        refreshStateLocked()
+    }
+
+    fun setForecaDailyCap(cap: Int) = synchronized(lock) {
+        prefs.edit().putInt(KEY_FORECA_CAP, cap.coerceIn(0, 1_000_000)).apply()
+        refreshStateLocked()
+    }
+
+    fun setForecaKeyRefused(refused: Boolean) = synchronized(lock) {
+        if (prefs.getBoolean(KEY_FORECA_REFUSED, false) == refused) return
+        prefs.edit().putBoolean(KEY_FORECA_REFUSED, refused).apply()
+        refreshStateLocked()
+    }
+
+    fun clearForecaKey() = synchronized(lock) {
+        prefs.edit().remove(KEY_FORECA_ENC).remove(KEY_FORECA_MASKED).putBoolean(KEY_FORECA_REFUSED, false).apply()
+        cachedForecaPlain = null
+        forecaPlainLoaded = true
+        refreshStateLocked()
+    }
+
+    fun recordForecaCalls(count: Int) {
+        if (count <= 0) return
+        synchronized(lock) {
+            val day = currentDayKey()
+            val prev = if (prefs.getString(KEY_FORECA_DAY, day) == day) prefs.getInt(KEY_FORECA_CALLS, 0) else 0
+            prefs.edit().putString(KEY_FORECA_DAY, day).putInt(KEY_FORECA_CALLS, prev + count).apply()
+            refreshStateLocked()
+        }
     }
 
     fun saveGoogleWeatherKey(rawKey: String): Boolean = synchronized(lock) {
@@ -271,6 +364,8 @@ class ApiKeysStore(context: Context) {
             .putInt(KEY_GOOGLE_CALLS, 0)
             .putString(KEY_RAINBOW_MONTH, ym)
             .putInt(KEY_RAINBOW_CALLS, 0)
+            .putString(KEY_FORECA_DAY, currentDayKey())
+            .putInt(KEY_FORECA_CALLS, 0)
             .apply()
         refreshStateLocked()
     }
@@ -285,6 +380,7 @@ class ApiKeysStore(context: Context) {
         val ym = currentMonthKey()
         val hasG = !prefs.getString(KEY_GOOGLE_ENC, null).isNullOrBlank()
         val hasR = !prefs.getString(KEY_RAINBOW_ENC, null).isNullOrBlank()
+        val hasF = !prefs.getString(KEY_FORECA_ENC, null).isNullOrBlank()
 
         val gMask = if (!hasG) {
             ""
@@ -308,6 +404,9 @@ class ApiKeysStore(context: Context) {
             }
         }
 
+        val fMask = if (!hasF) "" else prefs.getString(KEY_FORECA_MASKED, null) ?: "••••••••"
+        val fCalls = if (prefs.getString(KEY_FORECA_DAY, "") == currentDayKey()) prefs.getInt(KEY_FORECA_CALLS, 0) else 0
+
         val gCalls = if (prefs.getString(KEY_GOOGLE_MONTH, "") == ym) prefs.getInt(KEY_GOOGLE_CALLS, 0) else 0
         val rCalls = if (prefs.getString(KEY_RAINBOW_MONTH, "") == ym) prefs.getInt(KEY_RAINBOW_CALLS, 0) else 0
         val langPref = AppLanguagePref.fromCode(prefs.getString(KEY_LANGUAGE_PREF, AppLanguagePref.SYSTEM.code))
@@ -325,6 +424,12 @@ class ApiKeysStore(context: Context) {
             rainbowMapTilesEnabled = prefs.getBoolean(KEY_RAINBOW_MAP_TILES, false),
             rainbowMonthCalls = rCalls,
             rainbowMonthlyCap = prefs.getInt(KEY_RAINBOW_CAP, ApiKeysConfigSnapshot.DEFAULT_MONTHLY_CAP),
+            hasForecaKey = hasF,
+            maskedForecaKey = fMask,
+            forecaEnabled = prefs.getBoolean(KEY_FORECA_ENABLED, true),
+            forecaDayCalls = fCalls,
+            forecaDailyCap = prefs.getInt(KEY_FORECA_CAP, ApiKeysConfigSnapshot.DEFAULT_FORECA_DAILY_CAP),
+            forecaKeyRefused = hasF && prefs.getBoolean(KEY_FORECA_REFUSED, false),
             backgroundSyncEnabled = prefs.getBoolean(KEY_BG_SYNC_ENABLED, false),
             languagePref = langPref,
             autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
@@ -334,6 +439,9 @@ class ApiKeysStore(context: Context) {
     }
 
     private fun currentMonthKey(): String = YearMonth.now(ZoneOffset.UTC).toString()
+
+    /** Foreca resets its count at 00:00 UTC. */
+    private fun currentDayKey(): String = java.time.LocalDate.now(ZoneOffset.UTC).toString()
 
     private fun maskKey(key: String): String {
         if (key.length <= 8) return "••••••••"
@@ -404,6 +512,14 @@ class ApiKeysStore(context: Context) {
         private const val KEY_RAINBOW_MONTH = "rainbow_ai_month"
         private const val KEY_RAINBOW_CALLS = "rainbow_ai_calls"
         private const val KEY_RAINBOW_CAP = "rainbow_ai_cap"
+
+        private const val KEY_FORECA_ENC = "foreca_key_enc"
+        private const val KEY_FORECA_MASKED = "foreca_key_masked"
+        private const val KEY_FORECA_ENABLED = "foreca_enabled"
+        private const val KEY_FORECA_DAY = "foreca_day"
+        private const val KEY_FORECA_CALLS = "foreca_calls"
+        private const val KEY_FORECA_CAP = "foreca_cap"
+        private const val KEY_FORECA_REFUSED = "foreca_key_refused"
 
         private const val KEY_BG_SYNC_ENABLED = "background_sync_enabled"
         private const val KEY_LANGUAGE_PREF = "app_language_pref"

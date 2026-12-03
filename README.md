@@ -29,7 +29,7 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 | **Zero Background Battery Drain by Default** | Background `WorkManager` jobs are **disabled by default**. Millibar automatically verifies matured `+24h`/`+48h` forecast snapshots silently whenever you open the app (with an optional 24h Wi-Fi-only background toggle in Settings that makes `0` personal API calls). |
 | **Strict Spatial Discipline** | Stations shown in the app and regulatory air quality monitors are limited to **40 km**; a station stands for your place's own temperature or humidity (past-24h chart, station line, model-vs-station card, scorecard ground truth) only within **20 km and 250 m of height**, a rule measured on a year of station data. Forecast corrections never come from a single station: they pool the current errors of at least five trusted stations within 60 km, weighted by distance and height, so a distant lowland airport cannot distort an Alpine valley. |
 | **Measured, Not Hand-Tuned** | Model weights, uncertainty ranges and rain chances come from a year of forecast errors at 60 European stations, and every rule was replayed against the previous engine on stations it was not fitted on. |
-| **Independent Benchmarking (Optional BYOK)** | Optional personal keys for **Google Weather** (WeatherNext / MetNet-3) and **Rainbow.ai** (1 km AI radar `0–4h` + map frames) are encrypted in Android Keystore, isolated from disk HTTP cache, and **never blended** into Millibar's weighted consensus — letting you scientifically score commercial AI models against local stations. |
+| **Independent Benchmarking (Optional BYOK)** | Optional personal keys for **Google Weather** (WeatherNext / MetNet-3), **Rainbow.ai** (1 km AI radar `0–4h` + map frames) and **Foreca** (chance of rain) are encrypted in Android Keystore, isolated from disk HTTP cache, and **never blended** into Millibar's weighted consensus — letting you scientifically score commercial AI models against local stations. |
 
 ---
 
@@ -63,14 +63,15 @@ Rather than trusting a single black-box commercial API or proxying your coordina
 
 ---
 
-## Optional Extras: Google Weather & Rainbow.ai
+## Optional Extras: Google Weather, Rainbow.ai & Foreca
 
-Millibar works fully without any API keys. Two optional personal keys add extra data sources, and both providers have a free allowance:
+Millibar works fully without any API keys. Three optional personal keys add extra data sources, and all three providers have a free allowance:
 
 * **Rainbow.ai radar:** [sign up at Rainbow.ai](https://developer.rainbow.ai/signup/) for a free key (10,000 calls/month, no credit card). It adds Rainbow's 1 km AI radar nowcast for the next 0–4 hours across Europe, plus future radar frames on the live radar map.
 * **Google weather model:** get a key for the [Google Maps Platform Weather API](https://developers.google.com/maps/documentation/weather). The quickest free option is a **Maps Demo Key**, which needs no billing details (Google intends it for testing, so its limits may change). Alternatively, enable billing on a Google Cloud project for a standard key, which comes with a monthly free allowance. Either way, it adds Google's forecast to the **Models** tab as an independent benchmark, never blended into Millibar's consensus.
+* **Foreca chance of rain:** [sign up for Foreca's free plan](https://business.foreca.com/weather-api/free-weather-api) (2,000 calls/day, non-commercial use). The **Models** tab then shows Foreca's chance of rain every 15 minutes for the next 3 hours and for each of the next 12 hours, next to Millibar's. It is a benchmark only, never blended into Millibar's forecast. Foreca deletes free keys left unused for 30 days.
 
-Paste each key in **Settings (⚙)** and set a monthly call cap so you stay within the free allowance. Step-by-step instructions are in [`docs/BYOK_AND_BACKUP_GUIDE.md`](docs/BYOK_AND_BACKUP_GUIDE.md).
+Paste each key in **Settings (⚙)** and set a call cap (monthly; daily for Foreca) so you stay within the free allowance. Step-by-step instructions are in [`docs/BYOK_AND_BACKUP_GUIDE.md`](docs/BYOK_AND_BACKUP_GUIDE.md).
 
 ---
 
@@ -104,7 +105,7 @@ flowchart TD
         OM["Open-Meteo (Multi-Model NWP, 15m, PrevRuns, CAMS, DEM)"]
         NAT["National/Regional Networks (DWD Bright Sky, 5 Italian ARPA, MeteoHub, MeteoSwiss, GeoSphere AT, UBA, METAR, Sensor.Community)"]
         WARN["Warnings & Radar (MeteoAlarm CAP, Avalanche Bulletins, RainViewer, DPC Italy, OSM)"]
-        BYOK["Optional BYOK (Google Weather X-Goog-Api-Key, Rainbow.ai) — Cache-Control: no-store"]
+        BYOK["Optional BYOK (Google Weather X-Goog-Api-Key, Rainbow.ai, Foreca) — Cache-Control: no-store"]
     end
 
     REPO --> DOMAIN
@@ -193,7 +194,7 @@ Detailed engineering, meteorological, security, and user guides are located unde
 | [**`docs/METEOROLOGY.md`**](docs/METEOROLOGY.md) | Variable-specific fusion equations, elevation downscaling, live valley inversion detection, 21-day EWMA verification scorecard (display only), 3D mountain horizon astronomy, and Foehn/Bora diagnostics. |
 | [**`docs/DATA_SOURCES.md`**](docs/DATA_SOURCES.md) | Complete catalog of all 25+ open-data & optional BYOK endpoints, request parameters, freshness/staleness guards, rate limits, and CC-BY 4.0 / ODbL attributions. |
 | [**`docs/SECURITY_AND_PRIVACY.md`**](docs/SECURITY_AND_PRIVACY.md) | Threat model, zero-permission & zero-cloud-backup controls, Android Keystore API key isolation, XXE XML hardening, and full `.mbar` (`MBAR1`) cryptographic envelope specification. |
-| [**`docs/BYOK_AND_BACKUP_GUIDE.md`**](docs/BYOK_AND_BACKUP_GUIDE.md) | Step-by-step instructions for optional Google Weather & Rainbow.ai personal API keys, quota caps, future radar map frames, and exporting/restoring encrypted `.mbar` backups. |
+| [**`docs/BYOK_AND_BACKUP_GUIDE.md`**](docs/BYOK_AND_BACKUP_GUIDE.md) | Step-by-step instructions for optional Google Weather, Rainbow.ai & Foreca personal API keys, quota caps, future radar map frames, and exporting/restoring encrypted `.mbar` backups. |
 | [**`CONTRIBUTING.md`**](CONTRIBUTING.md) | Development workflow, coding conventions, testing requirements, and pull request checklist. |
 | [**`SECURITY.md`**](SECURITY.md) | Vulnerability reporting guidelines and security posture summary. |
 
@@ -210,4 +211,4 @@ Millibar relies on publicly funded European meteorological & environmental open 
 * Official severe weather & avalanche warnings via **EUMETNET MeteoAlarm**, **Avalanche.report (Euregio)**, and **Lawinenwarndienst Bayern**.
 * Air quality & aviation observations via **Umweltbundesamt (UBA Germany)**, **Sensor.Community**, and **NOAA AviationWeather**.
 * Italian rain radar **Radar-DPC (SRI) © Dipartimento della Protezione Civile** (**CC BY-SA 4.0**).
-* Radar & base map tiles **© RainViewer**, **© OpenStreetMap contributors (ODbL)**, and optional user-provided **Google Weather** & **Rainbow.ai** keys.
+* Radar & base map tiles **© RainViewer**, **© OpenStreetMap contributors (ODbL)**, and optional user-provided **Google Weather**, **Rainbow.ai** & **Foreca** keys (weather data: Foreca, where shown).

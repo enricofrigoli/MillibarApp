@@ -637,6 +637,29 @@ data class RainbowNowcastPoint(
     val precipType: String = "rain",
 )
 
+/** One step of Foreca's forecast: chance of rain, and the rate (15-minute steps, mm/h) or the hour's amount (mm). */
+@Immutable
+@Serializable
+data class ForecaPoint(
+    val epochSec: Long,
+    val precipProbPct: Int? = null,
+    val precipRateMmH: Double? = null,
+    val precipMm: Double? = null,
+)
+
+/**
+ * Foreca's forecast at the place, with the user's own key: every 15 minutes for 3 hours and hourly for 12 hours. Shown next to
+ * Millibar's chance of rain in the Models tab as a benchmark; never blended into Millibar's forecast. Hourly steps are the hour
+ * ending at [ForecaPoint.epochSec], as Millibar's own hours.
+ */
+@Immutable
+@Serializable
+data class ForecaBenchmark(
+    val fetchedAtEpochSec: Long,
+    val quarterHours: List<ForecaPoint> = emptyList(),
+    val hours: List<ForecaPoint> = emptyList(),
+)
+
 @Immutable
 @Serializable
 data class RainbowNowcastSummary(
@@ -859,6 +882,8 @@ data class RawLiveTelemetry(
     val stationHistoryOfferMb: Int? = null,
     /** Every station around and what it is used for (the Models tab's station overview). */
     val stationOverview: StationOverview? = null,
+    /** Foreca's chance of rain with the user's own key (benchmark only). */
+    val foreca: ForecaBenchmark? = null,
 )
 
 /** What a station does for the place right now. */
@@ -1125,6 +1150,8 @@ data class FusedForecastBundle(
     val alpineSummary: AlpineRegionalSummary? = null,
     val googleBenchmark: GoogleBenchmarkSummary? = null,
     val rainbowNowcast: RainbowNowcastSummary? = null,
+    /** Foreca's chance of rain with the user's own key (Models tab benchmark, never blended). */
+    val forecaBenchmark: ForecaBenchmark? = null,
     val calibrationSummaries: List<ModelCalibrationSummary>,
     val activeGroundTruthLabel: String,
     val appliedCalibration: Boolean,

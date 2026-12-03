@@ -32,7 +32,8 @@ app/src/main/java/com/millibar/app/
 │   │   ├── RegionalAlpineClient.kt  # Trans-Alpine Foehn/Bora ΔP & Euregio CAAMLv6 / ARPAV Dolomiti / LWD Bayern avalanche bulletins
 │   │   ├── RadarMapClient.kt        # RainViewer metadata + OSM/RainViewer/Rainbow.ai Web-Mercator tile loader with LruCache
 │   │   ├── GoogleWeatherClient.kt   # Optional BYOK Google Weather v1 benchmark (X-Goog-Api-Key + Cache-Control: no-store)
-│   │   └── RainbowAiClient.kt       # Optional BYOK Rainbow.ai 0-4h minute-by-minute precip nowcast (Cache-Control: no-store)
+│   │   ├── RainbowAiClient.kt       # Optional BYOK Rainbow.ai 0-4h minute-by-minute precip nowcast (Cache-Control: no-store)
+│   │   └── ForecaClient.kt          # Optional BYOK Foreca chance of rain, 15-min for 3 h + hourly for 12 h (benchmark only, no-store)
 │   ├── trust/
 │   │   └── StationTrustKeeper.kt    # Fills each place's station archive (live readings + DWD, MeteoHub, GeoSphere, MeteoSwiss history) and rates its stations
 │   ├── repository/
@@ -99,7 +100,7 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 | --- | --- | --- | --- |
 | `saved_locations` | `id` (auto) | Saved cities, coordinates, elevation (`m`), `RegionTag`, ground-truth preference, optional pinned `ArpaStationInfo` JSON, `isPrimary`. | Permanent until deleted by user |
 | `cached_forecasts` | `locationId` | Serialized multi-model NWP payload, ensemble column (kept empty since the accuracy port; schema unchanged), DWD obs, alerts, CAMS AQ, 15-min series, previous runs, and `RawRegionalContext` (including cached 3D mountain horizon & Google benchmark). | **25 min** TTL (`cacheTtlSec`); falls back to stale cache if offline |
-| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, merged past-24h observed history, the Italian DPC radar's last hour, and the station-history download offer. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
+| `cached_live_telemetry` | `locationId` | Deduplicated `≤ 40 km` stations, pooled stations' current temperature errors (`currentErrorSamples`, up to 60 km), Meteosat satellite radiation, official AQ station, DWD 5-min radar, Rainbow.ai 0–4h nowcast, Foreca chance of rain (benchmark), merged past-24h observed history, the Italian DPC radar's last hour, and the station-history download offer. | **15 min** TTL (`liveTelemetryTtlSec`); falls back to stale cache if offline |
 | `forecast_snapshots` | `(locationId, modelId, targetEpochHour, leadBucketHours)` | Immutable `+24h` and `+48h` forecasts captured at `00/06/12/18 UTC` synoptic hours for every active model (including `GOOGLE_WEATHER` when configured). Indexed on `(locationId, verified, targetEpochHour)`. | Pruned after **45 days** |
 | `observed_ground_truth` | `(locationId, epochHour)` | Historical hourly observations fetched from DWD SYNOP, Italian ARPA, MeteoSwiss, GeoSphere AT, or Open-Meteo Analysis. | Pruned after **45 days** |
 | `station_hours` | `(station, variable, day)` | The on-device station archive for the station checks (`domain/trust`): one UTC day of hourly temperature, rain or radiation per station as 24 floats. Keyed by station id, shared by all saved places; not part of backups. | Pruned after **70 days** |
@@ -109,7 +110,7 @@ Millibar uses a strict unidirectional architecture (`UI -> MillibarViewModel -> 
 Sampling the 24-ray 30 m Copernicus DEM elevation ring around a city requires one `/v1/elevation` call (193 coordinates). Because terrain does not change, `WeatherRepository` extracts `existingTerrainHorizon` from `cached_forecasts.regionalContextJson` and reuses it across all subsequent refreshes for that city.
 
 ### OkHttp HTTP Disk Cache
-`MillibarApp` configures a 28 MB OkHttp disk cache (`cacheDir/http_cache`) for static open-data catalogs (station metadata, OSM tiles, RainViewer tiles). Every personal BYOK request (`GoogleWeatherClient`, `RainbowAiClient`, `RadarMapClient` Rainbow tiles) attaches `CacheControl.Builder().noStore().build()` so personal API payloads and headers never touch disk cache.
+`MillibarApp` configures a 28 MB OkHttp disk cache (`cacheDir/http_cache`) for static open-data catalogs (station metadata, OSM tiles, RainViewer tiles). Every personal BYOK request (`GoogleWeatherClient`, `RainbowAiClient`, `ForecaClient`, `RadarMapClient` Rainbow tiles) attaches `CacheControl.Builder().noStore().build()` so personal API payloads and headers never touch disk cache.
 
 ---
 
@@ -141,7 +142,7 @@ sequenceDiagram
 ```
 
 * **Default Mode (0% Background Battery):** `MillibarApp.onCreate()` cancels `CalibrationWorker` whenever `backgroundSyncEnabled == false` (default). Daily foreground opens automatically keep calibration up to date.
-* **Optional 24h Wi-Fi Background Mode:** Enabling **24h Wi-Fi Background Sync** in Settings schedules `CalibrationWorker` (`PeriodicWorkRequest` every 24h, `NetworkType.UNMETERED` + `setRequiresBatteryNotLow(true)`). Its `runVerificationForAllLocations()` path fetches **only** lightweight keyless Open-Meteo (3-day) + MOSMIX snapshots and ground truth — **zero Google Weather calls, zero Rainbow.ai calls, and zero live-telemetry calls**.
+* **Optional 24h Wi-Fi Background Mode:** Enabling **24h Wi-Fi Background Sync** in Settings schedules `CalibrationWorker` (`PeriodicWorkRequest` every 24h, `NetworkType.UNMETERED` + `setRequiresBatteryNotLow(true)`). Its `runVerificationForAllLocations()` path fetches **only** lightweight keyless Open-Meteo (3-day) + MOSMIX snapshots and ground truth — **zero Google Weather calls, zero Rainbow.ai calls, zero Foreca calls, and zero live-telemetry calls**.
 
 ---
 

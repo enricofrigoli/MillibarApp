@@ -113,6 +113,8 @@ class WeatherRepository(
     private val stationTrust: com.millibar.app.data.trust.StationTrustKeeper? = null,
     /** Italy: the Civil Protection radar's last hour, shown in the Now tab only. */
     private val dpcRadar: com.millibar.app.data.remote.DpcRadarClient? = null,
+    /** Optional Foreca key: its chance of rain as a Models tab benchmark, never blended. */
+    private val forecaClient: com.millibar.app.data.remote.ForecaClient? = null,
 ) {
     private val cacheTtlSec = 25 * 60L // 25 minutes for NWP forecast grids
     private val liveTelemetryTtlSec = 15 * 60L // 15 minutes for live stations & street AQ
@@ -146,6 +148,14 @@ class WeatherRepository(
         if (callsMade > 0) {
             apiKeysStore.recordRainbowAiCalls(callsMade)
         }
+        return result
+    }
+
+    suspend fun testForecaKey(candidateKey: String, location: SavedLocation): ApiKeyTestResult {
+        val client = forecaClient ?: return ApiKeyTestResult(false, null, "Foreca is not available in this build.")
+        val (result, callsMade) = client.testApiKey(candidateKey, location.lat, location.lon)
+        if (callsMade > 0) apiKeysStore.recordForecaCalls(callsMade)
+        if (result.success) apiKeysStore.setForecaKeyRefused(false)
         return result
     }
 
@@ -427,6 +437,9 @@ class WeatherRepository(
                 alpineSummary = alpineSummary,
                 googleBenchmark = googleBench,
                 rainbowNowcast = rainbowSummary,
+                forecaBenchmark = liveTelemetry?.foreca?.takeIf {
+                    apiKeysStore.currentSnapshot().let { c -> c.hasForecaKey && c.forecaEnabled }
+                },
             ),
         )
     }
@@ -444,7 +457,10 @@ class WeatherRepository(
             val missingRainbow = apiKeysStore.currentSnapshot().isRainbowActive &&
                 decoded?.rainbowNowcast.isNullOrEmpty() &&
                 decoded?.rainbowIntensity == null
-            if (decoded != null && decoded.past24hPoints.isNotEmpty() && !missingRainbow) {
+            // A Foreca key added after this city was cached (a refused key is not retried before the cache expires).
+            val missingForeca = forecaClient != null && apiKeysStore.currentSnapshot().let { it.isForecaActive && !it.forecaKeyRefused } &&
+                decoded?.foreca == null
+            if (decoded != null && decoded.past24hPoints.isNotEmpty() && !missingRainbow && !missingForeca) {
                 return@coroutineScope decoded
             }
         }
@@ -452,6 +468,7 @@ class WeatherRepository(
         val isGermany = RegionResolver.supportsBrightSky(location.regionTag)
         val isItaly = RegionResolver.isItaly(location.regionTag)
         val rainbowKey = if (apiKeysStore.hasRainbowQuotaRemaining(1)) apiKeysStore.getRainbowAiKey() else null
+        val forecaKey = if (forecaClient != null && apiKeysStore.hasForecaQuotaRemaining(2)) apiKeysStore.getForecaKey() else null
 
         val dwdDef = async {
             if (isGermany) runCatching { brightSky.fetchNearbySynopStations(location.lat, location.lon) }
@@ -522,6 +539,18 @@ class WeatherRepository(
                     val outcome = rainbowAiClient.fetch4hNowcast(location.lat, location.lon, rainbowKey)
                     if (outcome.callsMade > 0) apiKeysStore.recordRainbowAiCalls(outcome.callsMade)
                     outcome
+                }.getOrNull()
+            } else {
+                null
+            }
+        }
+        val forecaDef = async {
+            if (forecaClient != null && !forecaKey.isNullOrBlank()) {
+                runCatching {
+                    val outcome = forecaClient.fetchBenchmark(location.lat, location.lon, forecaKey, nowSec)
+                    apiKeysStore.recordForecaCalls(outcome.callsMade)
+                    apiKeysStore.setForecaKeyRefused(outcome.keyRefused)
+                    outcome.benchmark
                 }.getOrNull()
             } else {
                 null
@@ -628,6 +657,7 @@ class WeatherRepository(
             past24hIsStationObserved = past24hObserved,
             currentErrorSamples = currentErrorSamples,
             dpcRadar = dpcDef.await(),
+            foreca = forecaDef.await(),
             stationHistoryOfferMb = stationTrust?.historyOfferMb(location.id, location.lat, location.lon),
             stationOverview = runCatching {
                 StationOverviewBuilder.build(
@@ -1417,6 +1447,7 @@ class WeatherRepository(
             } else {
                 null to null
             }
+            val rawForeca = if (includeApiKeys) apiKeysStore.peekRawForecaKeyForBackup() else null
 
             val payload = MillibarBackupPayload(
                 formatVersion = 1,
@@ -1433,6 +1464,9 @@ class WeatherRepository(
                 rainbowAiEnabled = cfg.rainbowAiEnabled,
                 rainbowMapTilesEnabled = cfg.rainbowMapTilesEnabled,
                 rainbowMonthlyCap = cfg.rainbowMonthlyCap,
+                forecaKey = rawForeca,
+                forecaEnabled = cfg.forecaEnabled,
+                forecaDailyCap = cfg.forecaDailyCap,
                 backgroundSyncEnabled = cfg.backgroundSyncEnabled,
                 languagePrefCode = cfg.languagePref.code,
                 autoCheckUpdates = cfg.autoCheckUpdates,
@@ -1540,6 +1574,11 @@ class WeatherRepository(
                     apiKeysStore.setRainbowMapTilesEnabled(payload.rainbowMapTilesEnabled)
                 }
                 apiKeysStore.setRainbowMonthlyCap(payload.rainbowMonthlyCap)
+                payload.forecaKey?.takeIf { it.isNotBlank() }?.let {
+                    apiKeysStore.saveForecaKey(it)
+                    apiKeysStore.setForecaEnabled(payload.forecaEnabled)
+                }
+                apiKeysStore.setForecaDailyCap(payload.forecaDailyCap)
             }
             apiKeysStore.setLanguagePref(AppLanguagePref.fromCode(payload.languagePrefCode))
             apiKeysStore.setAutoCheckUpdates(payload.autoCheckUpdates)

@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.millibar.app.domain.i18n.plural
 import com.millibar.app.domain.i18n.tr
 import com.millibar.app.domain.model.ForecastTrendDirection
+import com.millibar.app.domain.model.ForecaBenchmark
 import com.millibar.app.domain.model.FusedForecastBundle
 import com.millibar.app.domain.model.GoogleBenchmarkSummary
 import com.millibar.app.domain.model.HourlyConsensusPoint
@@ -61,6 +62,7 @@ import com.millibar.app.ui.components.ForecastTrendComparisonChart
 import com.millibar.app.ui.components.MetricHelpCatalog
 import com.millibar.app.ui.components.PowerUserSpaghettiChart
 import com.millibar.app.ui.components.formatLocalDayHour
+import com.millibar.app.ui.components.formatLocalHour
 import com.millibar.app.ui.theme.AmberWarm
 import com.millibar.app.ui.theme.EmeraldOk
 import com.millibar.app.ui.theme.SkyAccent
@@ -95,7 +97,8 @@ fun PowerUserScreen(
     // Opened from the Now tab's link: scroll to the station overview (its index depends on the optional cards above it).
     androidx.compose.runtime.LaunchedEffect(focusStations) {
         if (focusStations) {
-            val index = 4 + (if (bundle.googleBenchmark != null) 1 else 0) + (if (bundle.forecastTrend != null) 1 else 0)
+            val index = 4 + (if (bundle.googleBenchmark != null) 1 else 0) + (if (bundle.forecaBenchmark != null) 1 else 0) +
+                (if (bundle.forecastTrend != null) 1 else 0)
             listState.animateScrollToItem(index)
             onStationsFocused()
         }
@@ -239,6 +242,13 @@ fun PowerUserScreen(
                     benchmark = gBench,
                     millibarNowTempC = bundle.hourly.firstOrNull()?.tempC,
                 )
+            }
+        }
+
+        // 2c. Foreca's chance of rain next to Millibar's (only with the user's own Foreca key; never blended)
+        bundle.forecaBenchmark?.let { foreca ->
+            item(key = "foreca_benchmark") {
+                ForecaBenchmarkCard(benchmark = foreca, hourly = bundle.hourly)
             }
         }
 
@@ -533,7 +543,7 @@ fun PowerUserScreen(
         item(key = "attribution") {
             SurfaceCard(title = tr("Open Data Sources & Licenses", "Offene Datenquellen & Lizenzen", "Fonti dati aperte e licenze")) {
                 Text(
-                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), ItaliaMeteo–ARPAE (ICON-2I), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME, ARPEGE), KNMI & DMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), UK Met Office (Global), Environment and Climate Change Canada (GEM), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Italian rain radar: Radar-DPC (SRI) © Dipartimento della Protezione Civile, CC BY-SA 4.0. Regional stations & avalanche bulletins via Agenzia ItaliaMeteo MeteoHub (CC-BY; volunteer stations shown for information © MeteoNetwork), ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather & Rainbow.ai.",
+                    text = "Weather models & terrain via Open-Meteo.com (CC-BY 4.0) integrating DWD (ICON-D2, ICON-EU, MOSMIX, Bright Sky), ItaliaMeteo–ARPAE (ICON-2I), MeteoSwiss (ICON-CH1/CH2, SwissMetNet), GeoSphere Austria (C-LAEF, TAWES), Météo-France (AROME, ARPEGE), KNMI & DMI (HARMONIE), ECMWF (IFS, AIFS, CAMS), UK Met Office (Global), Environment and Climate Change Canada (GEM), NOAA (GFS), EUMETSAT Meteosat & Copernicus DEM. Official warnings via EUMETNET MeteoAlarm & DWD. Italian rain radar: Radar-DPC (SRI) © Dipartimento della Protezione Civile, CC BY-SA 4.0. Regional stations & avalanche bulletins via Agenzia ItaliaMeteo MeteoHub (CC-BY; volunteer stations shown for information © MeteoNetwork), ARPA Lombardia, Provincia Autonoma di Bolzano & Trento, Meteo3R, ARPAV Veneto, LWD Bayern & EUREGIO/AINEVA Avalanche.report. Air quality & aviation via Umweltbundesamt, Sensor.Community & NOAA AviationWeather. Radar & map tiles © RainViewer, © OpenStreetMap contributors (ODbL), and optional BYOK Google Weather, Rainbow.ai & Foreca.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -661,6 +671,144 @@ private fun GoogleBenchmarkCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ForecaBenchmarkCard(
+    benchmark: ForecaBenchmark,
+    hourly: List<HourlyConsensusPoint>,
+) {
+    val fColor = AmberWarm
+    val now = benchmark.fetchedAtEpochSec
+    val quarters = benchmark.quarterHours.filter { it.epochSec > now && it.epochSec <= now + 3 * 3600 }
+    val forecaTop = quarters.mapNotNull { it.precipProbPct }.maxOrNull()
+    val firstRain = quarters.firstOrNull { (it.precipRateMmH ?: 0.0) >= 0.1 }
+    val millibarHours = hourly.filter { it.epochHour > now }
+    val millibarTop = millibarHours.filter { it.epochHour <= now + 3 * 3600 }.maxOfOrNull { it.precipProbPct }
+    val forecaByHour = benchmark.hours.associateBy { it.epochSec }
+    val rows = millibarHours.take(12)
+
+    SurfaceCard(
+        title = tr("Millibar vs. Foreca: Chance of Rain", "Millibar vs. Foreca: Regenwahrscheinlichkeit", "Millibar vs. Foreca: probabilità di pioggia"),
+        helpTopic = MetricHelpCatalog.FORECA_BENCHMARK,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = tr("Foreca, next 3 hours", "Foreca, nächste 3 Stunden", "Foreca, prossime 3 ore"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = forecaTop?.let { "$it%" } ?: "—",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = fColor,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = when {
+                            quarters.isEmpty() -> tr("No 15-minute steps", "Keine 15-Minuten-Schritte", "Nessun passo da 15 minuti")
+                            firstRain != null -> tr(
+                                "Rain from ${formatLocalHour(firstRain.epochSec)}",
+                                "Regen ab ${formatLocalHour(firstRain.epochSec)}",
+                                "Pioggia dalle ${formatLocalHour(firstRain.epochSec)}",
+                            )
+                            else -> tr("No rain expected", "Kein Regen erwartet", "Nessuna pioggia prevista")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = tr("Millibar, next 3 hours", "Millibar, nächste 3 Stunden", "Millibar, prossime 3 ore"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = millibarTop?.let { "$it%" } ?: "—",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = SkyAccent,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = tr("Highest hourly chance", "Höchste Stundenwahrscheinlichkeit", "Probabilità oraria più alta"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (rows.isNotEmpty()) {
+                // Next 12 hours in two blocks of six: hour, Millibar's chance, Foreca's chance.
+                rows.chunked(6).forEach { block ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        @Composable
+                        fun line(label: String, color: Color, cell: (HourlyConsensusPoint) -> String) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = color,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.width(64.dp),
+                                    maxLines = 1,
+                                )
+                                block.forEach { h ->
+                                    Text(
+                                        text = cell(h),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = color,
+                                        modifier = Modifier.weight(1f),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        line(tr("Hour", "Stunde", "Ora"), MaterialTheme.colorScheme.onSurfaceVariant) { formatLocalHour(it.epochHour) }
+                        line("Millibar", SkyAccent) { "${it.precipProbPct}%" }
+                        line("Foreca", fColor) { h -> forecaByHour[h.epochHour]?.precipProbPct?.let { "$it%" } ?: "—" }
+                    }
+                }
+            }
+
+            Text(
+                text = tr(
+                    "Weather data: Foreca · fetched ${formatLocalHour(now)} · not blended into Millibar's forecast",
+                    "Wetterdaten: Foreca · abgerufen ${formatLocalHour(now)} · nicht in Millibars Prognose eingerechnet",
+                    "Dati meteo: Foreca · scaricati alle ${formatLocalHour(now)} · non inclusi nella previsione di Millibar",
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

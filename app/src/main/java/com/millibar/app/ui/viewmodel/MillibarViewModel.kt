@@ -90,6 +90,8 @@ data class MillibarUiState(
     val googleKeyTestResult: ApiKeyTestResult? = null,
     val isTestingRainbowKey: Boolean = false,
     val rainbowKeyTestResult: ApiKeyTestResult? = null,
+    val isTestingForecaKey: Boolean = false,
+    val forecaKeyTestResult: ApiKeyTestResult? = null,
     val isProcessingBackup: Boolean = false,
     val backupStatusMessage: String? = null,
     val backupStatusIsError: Boolean = false,
@@ -356,6 +358,7 @@ class MillibarViewModel(
                 updateCheckStatusMessage = if (!visible) null else it.updateCheckStatusMessage,
                 googleKeyTestResult = if (!visible) null else it.googleKeyTestResult,
                 rainbowKeyTestResult = if (!visible) null else it.rainbowKeyTestResult,
+                forecaKeyTestResult = if (!visible) null else it.forecaKeyTestResult,
             )
         }
     }
@@ -428,6 +431,41 @@ class MillibarViewModel(
             val res = repository.testRainbowAiKey(keyToTest, loc)
             _uiState.update { it.copy(isTestingRainbowKey = false, rainbowKeyTestResult = res) }
         }
+    }
+
+    fun saveForecaKey(rawKey: String) {
+        val ok = repository.apiKeysStore.saveForecaKey(rawKey)
+        if (!ok) {
+            _uiState.update { it.copy(keySaveError = "Android Keystore failed to encrypt Foreca key on this device.") }
+            return
+        }
+        _uiState.update { it.copy(forecaKeyTestResult = null, keySaveError = null) }
+        _uiState.value.selectedLocationId?.let { loadForecast(it, forceRefresh = true) }
+    }
+
+    fun toggleForecaEnabled(enabled: Boolean) {
+        repository.apiKeysStore.setForecaEnabled(enabled)
+        _uiState.value.selectedLocationId?.let { loadForecast(it, forceRefresh = enabled) }
+    }
+
+    fun clearForecaKey() {
+        repository.apiKeysStore.clearForecaKey()
+        _uiState.update { it.copy(forecaKeyTestResult = null, keySaveError = null) }
+        _uiState.value.selectedLocationId?.let { loadForecast(it, forceRefresh = false) }
+    }
+
+    fun testForecaKey(inputKey: String) {
+        val loc = currentLocation() ?: return
+        val keyToTest = inputKey.trim().ifEmpty { repository.apiKeysStore.getForecaKey().orEmpty() }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingForecaKey = true, forecaKeyTestResult = null) }
+            val res = repository.testForecaKey(keyToTest, loc)
+            _uiState.update { it.copy(isTestingForecaKey = false, forecaKeyTestResult = res) }
+        }
+    }
+
+    fun setForecaDailyCap(cap: Int) {
+        repository.apiKeysStore.setForecaDailyCap(cap)
     }
 
     fun setGoogleMonthlyCap(cap: Int) {

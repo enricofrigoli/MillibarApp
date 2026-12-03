@@ -481,6 +481,21 @@ object MetricHelpCatalog {
             ),
         )
 
+    val FORECA_BENCHMARK: MetricHelpTopic
+        get() = MetricHelpTopic(
+            title = tr("Millibar vs. Foreca: Chance of Rain", "Millibar vs. Foreca: Regenwahrscheinlichkeit", "Millibar vs. Foreca: probabilità di pioggia"),
+            summary = tr(
+                "With your own free Foreca key, Millibar shows Foreca's chance of rain next to its own: every 15 minutes for the next 3 hours and for each of the next 12 hours. Foreca blends forecast models with radar and satellite data in its own way. Millibar keeps it separate and never adds it to its own forecast, because Foreca starts from many of the same models and would count them twice.",
+                "Mit deinem eigenen kostenlosen Foreca-Schlüssel zeigt Millibar Forecas Regenwahrscheinlichkeit neben der eigenen: alle 15 Minuten für die nächsten 3 Stunden und für jede der nächsten 12 Stunden. Foreca mischt Prognosemodelle mit Radar- und Satellitendaten auf eigene Weise. Millibar hält es getrennt und rechnet es nie in die eigene Prognose ein, weil Foreca von vielen derselben Modelle ausgeht und sie doppelt zählen würde.",
+                "Con la tua chiave Foreca gratuita, Millibar mostra la probabilità di pioggia di Foreca accanto alla propria: ogni 15 minuti per le prossime 3 ore e per ciascuna delle prossime 12 ore. Foreca combina a modo suo modelli previsionali, radar e satellite. Millibar la tiene separata e non la aggiunge mai alla propria previsione, perché Foreca parte in gran parte dagli stessi modelli e li conterebbe due volte.",
+            ),
+            scaleGuide = listOf(
+                tr("Millibar's hourly chance is the share of models that show at least a little rain in that hour (in Germany the DWD radar adjusts the first two hours). Its daily chance in the 10-day outlook is calibrated; the hourly one is not yet.", "Millibars stündliche Wahrscheinlichkeit ist der Anteil der Modelle, die in dieser Stunde zumindest etwas Regen zeigen (in Deutschland passt das DWD-Radar die ersten zwei Stunden an). Die Tageswahrscheinlichkeit im 10-Tage-Ausblick ist kalibriert, die stündliche noch nicht.", "La probabilità oraria di Millibar è la quota di modelli che mostrano almeno un po' di pioggia in quell'ora (in Germania il radar DWD corregge le prime due ore). Quella giornaliera nella tendenza a 10 giorni è calibrata, quella oraria non ancora."),
+                tr("Which of the two is closer has not been measured yet. Large differences in the next hours are worth a look at the radar.", "Welche der beiden näher liegt, ist noch nicht gemessen. Große Unterschiede in den nächsten Stunden sind einen Blick aufs Radar wert.", "Quale delle due sia più vicina al vero non è ancora stato misurato. Grandi differenze nelle prossime ore meritano un'occhiata al radar."),
+                tr("Free plan: 2,000 calls a day for non-commercial use. Millibar uses 2 per refresh, at most every 15 minutes, with a daily cap you can set (default 1,500). The place's coordinates are sent to Foreca. Weather data: Foreca.", "Gratis-Tarif: 2.000 Abrufe pro Tag für nicht kommerzielle Nutzung. Millibar braucht 2 pro Aktualisierung, höchstens alle 15 Minuten, mit einstellbarem Tageslimit (Standard 1.500). Die Koordinaten des Orts werden an Foreca gesendet. Wetterdaten: Foreca.", "Piano gratuito: 2.000 chiamate al giorno per uso non commerciale. Millibar ne usa 2 per aggiornamento, al massimo ogni 15 minuti, con un limite giornaliero impostabile (predefinito 1.500). Le coordinate della località vengono inviate a Foreca. Dati meteo: Foreca."),
+            ),
+        )
+
     val RAINBOW_NOWCAST: MetricHelpTopic
         get() = MetricHelpTopic(
             title = tr("Rainbow.ai 1 km AI Radar Nowcast (0–4h)", "Rainbow.ai 1-km-KI-Radar-Nowcast (0–4h)", "Rainbow.ai Radar IA 1 km Nowcast (0–4h)"),

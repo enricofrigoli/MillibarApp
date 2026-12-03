@@ -89,6 +89,8 @@ fun ApiKeysSettingsDialog(
     googleTestResult: ApiKeyTestResult?,
     isTestingRainbow: Boolean,
     rainbowTestResult: ApiKeyTestResult?,
+    isTestingForeca: Boolean,
+    forecaTestResult: ApiKeyTestResult?,
     isProcessingBackup: Boolean,
     backupStatusMessage: String?,
     backupStatusIsError: Boolean,
@@ -106,6 +108,11 @@ fun ApiKeysSettingsDialog(
     onSetRainbowMonthlyCap: (Int) -> Unit,
     onClearRainbowKey: () -> Unit,
     onTestRainbowKey: (String) -> Unit,
+    onSaveForecaKey: (String) -> Unit,
+    onToggleForecaEnabled: (Boolean) -> Unit,
+    onSetForecaDailyCap: (Int) -> Unit,
+    onClearForecaKey: () -> Unit,
+    onTestForecaKey: (String) -> Unit,
     onToggleBackgroundSync: (Boolean) -> Unit,
     onExportEncryptedBackup: (String, Boolean, (ByteArray) -> Unit) -> Unit,
     onNotifyBackupFileSaved: (Boolean, String?) -> Unit,
@@ -119,11 +126,13 @@ fun ApiKeysSettingsDialog(
     var googleVisible by remember { mutableStateOf(false) }
     var rainbowInput by remember { mutableStateOf("") }
     var rainbowVisible by remember { mutableStateOf(false) }
+    var forecaInput by remember { mutableStateOf("") }
+    var forecaVisible by remember { mutableStateOf(false) }
 
     var backupPassphrase by remember { mutableStateOf("") }
     var backupPassphraseVisible by remember { mutableStateOf(false) }
-    var includeKeysInBackup by remember(config.hasGoogleWeatherKey, config.hasRainbowAiKey) {
-        mutableStateOf(config.hasGoogleWeatherKey || config.hasRainbowAiKey)
+    var includeKeysInBackup by remember(config.hasGoogleWeatherKey, config.hasRainbowAiKey, config.hasForecaKey) {
+        mutableStateOf(config.hasGoogleWeatherKey || config.hasRainbowAiKey || config.hasForecaKey)
     }
     var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
 
@@ -470,7 +479,7 @@ fun ApiKeysSettingsDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
-                            if (config.hasGoogleWeatherKey || config.hasRainbowAiKey) {
+                            if (config.hasGoogleWeatherKey || config.hasRainbowAiKey || config.hasForecaKey) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -718,6 +727,70 @@ fun ApiKeysSettingsDialog(
                             null
                         },
                     )
+
+                    // 5. Foreca (chance of rain, benchmark only)
+                    ProviderKeyCard(
+                        title = "Foreca Weather API",
+                        badge = tr("Chance of Rain · Benchmark", "Regenwahrscheinlichkeit · Benchmark", "Probabilità di pioggia · Benchmark"),
+                        description = tr(
+                            "Foreca's chance of rain every 15 minutes for the next 3 hours and hourly for 12 hours, shown next to Millibar's in the Models tab. Not blended into Millibar's forecast. Sends the place's coordinates to Foreca; 2 calls per refresh. Free plan: 2,000 calls/day, non-commercial use; Foreca deletes keys left unused for 30 days.",
+                            "Forecas Regenwahrscheinlichkeit alle 15 Minuten für 3 Stunden und stündlich für 12 Stunden, im Tab Modelle neben der von Millibar. Nicht in Millibars Prognose eingerechnet. Sendet die Koordinaten des Orts an Foreca; 2 Abrufe pro Aktualisierung. Gratis-Tarif: 2.000 Abrufe/Tag, nicht kommerziell; Foreca löscht Schlüssel, die 30 Tage ungenutzt bleiben.",
+                            "La probabilità di pioggia di Foreca ogni 15 minuti per 3 ore e ogni ora per 12 ore, accanto a quella di Millibar nella scheda Modelli. Non entra nella previsione di Millibar. Invia a Foreca le coordinate della località; 2 chiamate per aggiornamento. Piano gratuito: 2.000 chiamate/giorno, uso non commerciale; Foreca cancella le chiavi inutilizzate per 30 giorni.",
+                        ),
+                        placeholder = "eyJ0eXAiOiJKV1Qi...",
+                        hasSavedKey = config.hasForecaKey,
+                        maskedSavedKey = config.maskedForecaKey,
+                        enabled = config.forecaEnabled,
+                        monthCalls = config.forecaDayCalls,
+                        monthlyCap = config.forecaDailyCap,
+                        capIsDaily = true,
+                        input = forecaInput,
+                        onInputChange = { forecaInput = it },
+                        passwordVisible = forecaVisible,
+                        onTogglePasswordVisible = { forecaVisible = !forecaVisible },
+                        isTesting = isTestingForeca,
+                        testResult = forecaTestResult,
+                        activeCityName = activeCityName,
+                        onToggleEnabled = onToggleForecaEnabled,
+                        onSetMonthlyCap = onSetForecaDailyCap,
+                        onSave = {
+                            if (forecaInput.isNotBlank()) {
+                                onSaveForecaKey(forecaInput)
+                                forecaInput = ""
+                            }
+                        },
+                        onTest = { onTestForecaKey(forecaInput) },
+                        onClear = {
+                            forecaInput = ""
+                            onClearForecaKey()
+                        },
+                        extraContent = if (config.forecaKeyRefused) {
+                            {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CoralWarn.copy(alpha = 0.14f))
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = CoralWarn, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = tr(
+                                            "Foreca refused this key at the last refresh. Free keys are deleted after 30 days unused: get a new one at developer.foreca.com and paste it here.",
+                                            "Foreca hat diesen Schlüssel bei der letzten Aktualisierung abgelehnt. Kostenlose Schlüssel werden nach 30 Tagen ohne Nutzung gelöscht: Hol dir einen neuen auf developer.foreca.com und füge ihn hier ein.",
+                                            "Foreca ha rifiutato questa chiave all'ultimo aggiornamento. Le chiavi gratuite vengono cancellate dopo 30 giorni senza uso: prendine una nuova su developer.foreca.com e incollala qui.",
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CoralWarn,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    )
                 }
 
                 // Pinned bottom action bar — always fully visible
@@ -766,6 +839,8 @@ private fun ProviderKeyCard(
     onTest: () -> Unit,
     onClear: () -> Unit,
     extraContent: (@Composable () -> Unit)? = null,
+    /** The provider counts calls per UTC day (Foreca): the cap and the count are daily. */
+    capIsDaily: Boolean = false,
 ) {
     var capInput by remember(monthlyCap) { mutableStateOf(monthlyCap.toString()) }
     val parsedCap = capInput.toIntOrNull()
@@ -923,7 +998,12 @@ private fun ProviderKeyCard(
                     onValueChange = { next -> capInput = next.filter(Char::isDigit).take(7) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    label = { Text(tr("Monthly call cap", "Monatslimit (Abrufe)", "Limite mensile chiamate")) },
+                    label = {
+                        Text(
+                            if (capIsDaily) tr("Daily call cap", "Tageslimit (Abrufe)", "Limite giornaliero chiamate")
+                            else tr("Monthly call cap", "Monatslimit (Abrufe)", "Limite mensile chiamate"),
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedButton(
@@ -951,7 +1031,19 @@ private fun ProviderKeyCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (monthlyCap <= 0) {
+                        text = if (capIsDaily && monthlyCap <= 0) {
+                            tr(
+                                "Today (UTC): $monthCalls · Cap set to 0 (blocked)",
+                                "Heute (UTC): $monthCalls · Limit auf 0 (gesperrt)",
+                                "Oggi (UTC): $monthCalls · Limite a 0 (bloccato)",
+                            )
+                        } else if (capIsDaily) {
+                            tr(
+                                "Today (UTC): $monthCalls / $monthlyCap cap",
+                                "Heute (UTC): $monthCalls / $monthlyCap Limit",
+                                "Oggi (UTC): $monthCalls / $monthlyCap limite",
+                            )
+                        } else if (monthlyCap <= 0) {
                             tr(
                                 "This month: $monthCalls · Cap set to 0 (blocked)",
                                 "Diesen Monat: $monthCalls · Limit auf 0 (gesperrt)",
