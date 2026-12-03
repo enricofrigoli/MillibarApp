@@ -195,67 +195,48 @@ class BrightSkyClient(
      * for Temperature, Rain, Humidity, Solar Radiation, Wind & Gusts in the Now tab.
      */
     /** The past 24 hours of the DWD stations that stand for the place (StationConstants.standsForPlace). */
+    /**
+     * The past 24 hours at the DWD stations that stand for the place (within 20 km and 250 m). Bright Sky's hourly series
+     * mixes stations: a rain-only station's hours take temperature, wind and sun from another station, and its latest hours
+     * come from the nearest station with hourly reports. Each value is taken from the nearest station that has it, and hours
+     * the hourly reports do not have yet are completed from the stations' 10-minute data (only complete hours: all six rain
+     * readings, or the station's hour total when one is missing). The result names which station gave which hours.
+     */
     suspend fun fetchPast24hSynopHistory(
         lat: Double,
         lon: Double,
         placeElevationM: Double,
-    ): Triple<String?, Double?, List<com.millibar.app.domain.model.Past24hHourlyPoint>> =
-        withContext(Dispatchers.IO) {
-            val nowInst = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
-            val startInst = nowInst.minusSeconds(24 * 3600L)
-            val url = "https://api.brightsky.dev/weather".toHttpUrl().newBuilder()
-                .addQueryParameter("lat", "%.4f".format(Locale.US, lat))
-                .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
-                .addQueryParameter("date", startInst.toString())
-                .addQueryParameter("last_date", nowInst.toString())
-                .addQueryParameter("max_dist", "%.0f".format(Locale.US, com.millibar.app.domain.model.StationConstants.OWN_STATION_MAX_KM * 1000))
-                .addQueryParameter("tz", "Etc/UTC")
-                .build()
-
-            val body = executeGet(url.toString()) ?: return@withContext Triple(null, null, emptyList())
-            val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-                ?: return@withContext Triple(null, null, emptyList())
-
-            data class SourceMeta(val name: String, val height: Double?, val distKm: Double)
-            val obsSources = HashMap<Int, SourceMeta>()
-            root["sources"]?.jsonArray.orEmpty().forEach { el ->
-                val o = el.jsonObject
-                val obsType = o["observation_type"]?.jsonPrimitive?.contentOrNull ?: ""
-                if (obsType != "synop" && obsType != "historical" && obsType != "current") return@forEach
-                val distKm = (o["distance"]?.jsonPrimitive?.doubleOrNull ?: Double.MAX_VALUE) / 1000.0
-                val id = o["id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-                val name = o["station_name"]?.jsonPrimitive?.contentOrNull ?: "DWD Station"
-                val height = o["height"]?.jsonPrimitive?.doubleOrNull
-                if (!com.millibar.app.domain.model.StationConstants.standsForPlace(distKm, height, placeElevationM)) return@forEach
-                obsSources[id] = SourceMeta(name, height, distKm)
-            }
-            if (obsSources.isEmpty()) return@withContext Triple(null, null, emptyList())
-
-            val primary = obsSources.values.minByOrNull { it.distKm }
-            val nowHour = nowInst.epochSecond
-            val byHour = LinkedHashMap<Long, com.millibar.app.domain.model.Past24hHourlyPoint>()
-            root["weather"]?.jsonArray.orEmpty().forEach { el ->
-                val obj = el.jsonObject
-                val sid = obj["source_id"]?.jsonPrimitive?.intOrNull ?: return@forEach
-                if (sid !in obsSources) return@forEach
-                val ts = parseEpochSec(obj["timestamp"]?.jsonPrimitive?.contentOrNull) ?: return@forEach
-                val hour = (ts / 3600L) * 3600L
-                if (hour > nowHour || hour < nowHour - 24 * 3600L) return@forEach
-                val solarWm2 = obj["solar"]?.jsonPrimitive?.doubleOrNull?.times(1000.0)?.coerceAtLeast(0.0)
-                byHour[hour] = com.millibar.app.domain.model.Past24hHourlyPoint(
-                    epochHour = hour,
-                    tempC = obj["temperature"]?.jsonPrimitive?.doubleOrNull,
-                    precipMm = obj["precipitation"]?.jsonPrimitive?.doubleOrNull?.coerceAtLeast(0.0),
-                    relativeHumidityPct = obj["relative_humidity"]?.jsonPrimitive?.doubleOrNull,
-                    solarRadiationWm2 = solarWm2,
-                    windSpeedKmh = obj["wind_speed"]?.jsonPrimitive?.doubleOrNull,
-                    windGustKmh = obj["wind_gust_speed"]?.jsonPrimitive?.doubleOrNull,
-                )
-            }
-
-            val label = primary?.let { "DWD SYNOP · ${it.name} (${"%.1f".format(it.distKm)} km)" }
-            Triple(label, primary?.height, byHour.values.sortedBy { it.epochHour })
+    ): com.millibar.app.domain.model.StationHistory = withContext(Dispatchers.IO) {
+        val empty = com.millibar.app.domain.model.StationHistory(null, null, emptyList())
+        val nowInst = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+        val startInst = nowInst.minusSeconds(24 * 3600L)
+        val url = "https://api.brightsky.dev/weather".toHttpUrl().newBuilder()
+            .addQueryParameter("lat", "%.4f".format(Locale.US, lat))
+            .addQueryParameter("lon", "%.4f".format(Locale.US, lon))
+            .addQueryParameter("date", startInst.toString())
+            .addQueryParameter("last_date", nowInst.toString())
+            .addQueryParameter("max_dist", "%.0f".format(Locale.US, com.millibar.app.domain.model.StationConstants.OWN_STATION_MAX_KM * 1000))
+            .addQueryParameter("tz", "Etc/UTC")
+            .build()
+        val body = executeGet(url.toString()) ?: return@withContext empty
+        val stations = standingStations(json, body, placeElevationM)
+        if (stations.isEmpty()) return@withContext empty
+        // 10-minute data of the nearest three stations (Bright Sky keeps about 30 hours of it).
+        val tenMinute = coroutineScope {
+            stations.values.distinctBy { it.dwdId }.sortedBy { it.distKm }.take(3).map { st ->
+                async {
+                    val u = "https://api.brightsky.dev/synop".toHttpUrl().newBuilder()
+                        .addQueryParameter("dwd_station_id", st.dwdId)
+                        .addQueryParameter("date", startInst.minusSeconds(3600L).toString())
+                        .addQueryParameter("last_date", Instant.now().toString())
+                        .addQueryParameter("tz", "Etc/UTC")
+                        .build()
+                    st.dwdId to executeGet(u.toString())
+                }
+            }.awaitAll().mapNotNull { (id, b) -> b?.let { id to it } }.toMap()
         }
+        combinePast24h(json, body, stations, tenMinute, nowInst.epochSecond)
+    }
 
     suspend fun fetchAlerts(lat: Double, lon: Double): List<WeatherAlert> = withContext(Dispatchers.IO) {
         val url = "https://api.brightsky.dev/alerts".toHttpUrl().newBuilder()
@@ -347,6 +328,129 @@ class BrightSkyClient(
         }
 
     companion object {
+        /** A station that stands for the place, by DWD id (Bright Sky has one source per id and observation type). */
+        internal data class StandingStation(val dwdId: String, val name: String, val heightM: Double?, val distKm: Double)
+
+        private fun displayName(raw: String): String =
+            if (raw != raw.uppercase()) raw
+            else raw.lowercase().split(" ").joinToString(" ") { w -> w.split("-").joinToString("-") { it.replaceFirstChar(Char::uppercaseChar) } }
+
+        /** Bright Sky's observation sources (source id → station) that stand for the place; names from the best-written source. */
+        internal fun standingStations(json: Json, weatherBody: String, placeElevationM: Double): Map<Int, StandingStation> {
+            val root = runCatching { json.parseToJsonElement(weatherBody).jsonObject }.getOrNull() ?: return emptyMap()
+            val raw = root["sources"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val o = el.jsonObject
+                val type = o["observation_type"]?.jsonPrimitive?.contentOrNull ?: ""
+                if (type != "synop" && type != "historical" && type != "current") return@mapNotNull null
+                val id = o["id"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+                val dwd = o["dwd_station_id"]?.jsonPrimitive?.contentOrNull ?: "src$id"
+                val distKm = (o["distance"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null) / 1000.0
+                val height = o["height"]?.jsonPrimitive?.doubleOrNull
+                if (!com.millibar.app.domain.model.StationConstants.standsForPlace(distKm, height, placeElevationM)) return@mapNotNull null
+                Triple(id, dwd, StandingStation(dwd, o["station_name"]?.jsonPrimitive?.contentOrNull ?: "DWD Station", height, distKm))
+            }
+            val byDwd = raw.groupBy { it.second }.mapValues { (dwd, l) ->
+                val names = l.map { it.third.name }
+                // The synop source cuts names at 20 letters ("Heidelberg-Kurpfalzh") and the "current" one is in capitals.
+                StandingStation(dwd, displayName(names.filter { it != it.uppercase() }.maxByOrNull { it.length } ?: names.first()), l.firstNotNullOfOrNull { it.third.heightM }, l.minOf { it.third.distKm })
+            }
+            return raw.associate { (id, dwd, _) -> id to byDwd.getValue(dwd) }
+        }
+
+        /**
+         * The past 24 hours ending at [nowHour]: each value from the nearest standing station that has it for that hour, the
+         * hourly series first, then complete hours from the 10-minute data ([tenMinute]: DWD id → Bright Sky /synop reply).
+         */
+        internal fun combinePast24h(
+            json: Json,
+            weatherBody: String,
+            stations: Map<Int, StandingStation>,
+            tenMinute: Map<String, String>,
+            nowHour: Long,
+        ): com.millibar.app.domain.model.StationHistory {
+            val empty = com.millibar.app.domain.model.StationHistory(null, null, emptyList())
+            val byDwd = stations.values.associateBy { it.dwdId }
+            val fields = listOf("temperature", "precipitation", "relative_humidity", "solar", "wind_speed", "wind_gust_speed")
+            // field → hour → candidates (value, station, from the hourly series)
+            val cand = HashMap<String, HashMap<Long, MutableList<Triple<Double, StandingStation, Boolean>>>>()
+            fun put(f: String, h: Long, v: Double?, st: StandingStation?, hourly: Boolean) {
+                if (v == null || st == null || h > nowHour || h < nowHour - 24 * 3600L) return
+                cand.getOrPut(f) { HashMap() }.getOrPut(h) { ArrayList() } += Triple(v, st, hourly)
+            }
+            val root = runCatching { json.parseToJsonElement(weatherBody).jsonObject }.getOrNull() ?: return empty
+            for (el in root["weather"]?.jsonArray.orEmpty()) {
+                val o = el.jsonObject
+                val sid = o["source_id"]?.jsonPrimitive?.intOrNull ?: continue
+                if (sid !in stations) continue
+                val ts = o["timestamp"]?.jsonPrimitive?.contentOrNull?.let { runCatching { OffsetDateTime.parse(it).toEpochSecond() }.getOrNull() } ?: continue
+                if (ts % 3600L != 0L) continue
+                val fallback = o["fallback_source_ids"]?.let { runCatching { it.jsonObject }.getOrNull() }
+                for (f in fields) {
+                    // A value Bright Sky took from another source counts for that station, and only if it stands for the place.
+                    val src = fallback?.get(f)?.jsonPrimitive?.intOrNull ?: sid
+                    put(f, ts, o[f]?.jsonPrimitive?.doubleOrNull, stations[src], hourly = true)
+                }
+            }
+            for ((dwd, b) in tenMinute) {
+                val st = byDwd[dwd] ?: continue
+                val recs = runCatching { json.parseToJsonElement(b).jsonObject["weather"]?.jsonArray }.getOrNull() ?: continue
+                val series = HashMap<String, MutableList<Pair<Long, Double>>>()
+                for (el in recs) {
+                    val o = el.jsonObject
+                    val ts = o["timestamp"]?.jsonPrimitive?.contentOrNull?.let { runCatching { OffsetDateTime.parse(it).toEpochSecond() }.getOrNull() } ?: continue
+                    for (k in listOf("temperature", "relative_humidity", "precipitation_10", "solar_10", "wind_speed_10", "wind_gust_speed_10")) {
+                        o[k]?.jsonPrimitive?.doubleOrNull?.let { series.getOrPut(k) { ArrayList() } += ts to it }
+                    }
+                    // At the full hour the record also carries the station's own totals of the hour before.
+                    if (ts % 3600L == 0L) {
+                        for (k in listOf("precipitation_60", "solar_60", "wind_speed_60", "wind_gust_speed_60")) {
+                            o[k]?.jsonPrimitive?.doubleOrNull?.let { series.getOrPut(k) { ArrayList() } += ts to it }
+                        }
+                    }
+                }
+                val H = com.millibar.app.domain.trust.Hourly
+                // The six 10-minute values first; the station's hour total when one of them is missing. The two can disagree
+                // (Heidelberg-Kurpfalzhof, 3 Dec 2026: hour totals of 0.2 and 0.1 mm over 10-minute readings of 0.0 mm).
+                fun hourOr(sixty: String, built: Map<Long, Double>?): Map<Long, Double> = series[sixty].orEmpty().toMap() + built.orEmpty()
+                series["temperature"]?.let { H.points(it) }?.forEach { (h, v) -> put("temperature", h, v, st, false) }
+                series["relative_humidity"]?.let { H.points(it) }?.forEach { (h, v) -> put("relative_humidity", h, v, st, false) }
+                hourOr("precipitation_60", series["precipitation_10"]?.let { H.sums(it) }).forEach { (h, v) -> put("precipitation", h, v, st, false) }
+                // kWh/m² in ten minutes, summed over the hour, is the hour's mean in kW/m² (the hourly series' unit).
+                hourOr("solar_60", series["solar_10"]?.let { H.sums(it) }).forEach { (h, v) -> put("solar", h, v, st, false) }
+                hourOr("wind_speed_60", series["wind_speed_10"]?.let { H.means(it) }).forEach { (h, v) -> put("wind_speed", h, v, st, false) }
+                hourOr(
+                    "wind_gust_speed_60",
+                    series["wind_gust_speed_10"]?.groupBy { Math.floorDiv(it.first + 3599L, 3600L) * 3600L }
+                        ?.filterValues { g -> g.map { it.first }.distinct().size >= 5 }?.mapValues { (_, g) -> g.maxOf { it.second } },
+                ).forEach { (h, v) -> put("wind_gust_speed", h, v, st, false) }
+            }
+            fun pick(f: String, h: Long) = cand[f]?.get(h)?.minWithOrNull(compareBy<Triple<Double, StandingStation, Boolean>> { it.second.distKm }.thenBy { if (it.third) 0 else 1 })
+            val hours = cand.values.flatMap { it.keys }.distinct().sorted()
+            if (hours.isEmpty()) return empty
+            val points = hours.map { h ->
+                com.millibar.app.domain.model.Past24hHourlyPoint(
+                    epochHour = h,
+                    tempC = pick("temperature", h)?.first,
+                    precipMm = pick("precipitation", h)?.first?.coerceAtLeast(0.0),
+                    relativeHumidityPct = pick("relative_humidity", h)?.first,
+                    solarRadiationWm2 = pick("solar", h)?.first?.times(1000.0)?.coerceAtLeast(0.0),
+                    windSpeedKmh = pick("wind_speed", h)?.first,
+                    windGustKmh = pick("wind_gust_speed", h)?.first,
+                )
+            }.filter { it.tempC != null || it.precipMm != null }
+            fun run(st: StandingStation) = com.millibar.app.domain.model.Past24hSourceRun(st.name, st.distKm, 0L, st.heightM)
+            val main = com.millibar.app.domain.model.Past24hSources.runsOf(points.mapNotNull { p -> pick("temperature", p.epochHour)?.let { p.epochHour to run(it.second) } })
+            val rain = com.millibar.app.domain.model.Past24hSources.runsOf(points.mapNotNull { p -> pick("precipitation", p.epochHour)?.let { p.epochHour to run(it.second) } })
+            val sources = com.millibar.app.domain.model.Past24hSources("DWD SYNOP", main, rain)
+            val first = main.firstOrNull() ?: rain.first()
+            return com.millibar.app.domain.model.StationHistory(
+                label = "DWD SYNOP · ${first.station} (${"%.1f".format(Locale.US, first.distanceKm)} km)",
+                heightM = first.heightM,
+                points = points,
+                sources = sources,
+            )
+        }
+
         const val DWD_TEMPERATURE_STATIONS =
             "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/10_minutes/air_temperature/now/zehn_now_tu_Beschreibung_Stationen.txt"
 

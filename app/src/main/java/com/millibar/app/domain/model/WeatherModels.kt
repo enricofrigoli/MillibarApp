@@ -831,6 +831,14 @@ data class SatelliteRadiationPoint(
     val shortwaveWm2: Double,
 )
 
+/** A station's past hours for the past-24h chart, before they are merged with the models. */
+data class StationHistory(
+    val label: String?,
+    val heightM: Double?,
+    val points: List<Past24hHourlyPoint>,
+    val sources: Past24hSources? = null,
+)
+
 @Immutable
 @Serializable
 data class Past24hHourlyPoint(
@@ -843,12 +851,73 @@ data class Past24hHourlyPoint(
     val windGustKmh: Double? = null,
 )
 
+/** One station's run of hours in the past-24h chart: from [fromEpochHour] until the next run. [via]: the service it came through, when not the usual one. */
+@Immutable
+@Serializable
+data class Past24hSourceRun(
+    val station: String,
+    val distanceKm: Double,
+    val fromEpochHour: Long,
+    val heightM: Double? = null,
+    val via: String? = null,
+)
+
+/**
+ * Which stations gave the past-24h chart, named in its source line: [main] for temperature and the other values, [rain] when
+ * rain came from other stations (DWD's rain-only stations) or at other hours.
+ */
+@Immutable
+@Serializable
+data class Past24hSources(
+    val network: String,
+    val main: List<Past24hSourceRun>,
+    val rain: List<Past24hSourceRun> = emptyList(),
+) {
+    val stations: Set<String> get() = (main + rain).map { it.station }.toSet()
+
+    /** Height of the station that gave the temperature at [epochHour]. */
+    fun heightAt(epochHour: Long): Double? = main.lastOrNull { it.fromEpochHour <= epochHour }?.heightM ?: main.firstOrNull()?.heightM
+
+    /** "DWD SYNOP · Mannheim (14.5 km); rain: Heidelberg-Kurpfalzhof (4.7 km)", "ARPA Lombardia · Darfo (3.1 km), from 09:00 via MeteoHub". */
+    fun label(hour: (Long) -> String): String {
+        fun runs(rs: List<Past24hSourceRun>) = rs.mapIndexed { i, r ->
+            val who = if (i > 0 && rs[i - 1].station == r.station) {
+                r.via?.let { tr("via $it", "über $it", "tramite $it") } ?: r.station
+            } else {
+                "${r.station} (${"%.1f".format(java.util.Locale.US, r.distanceKm)} km)" + (r.via?.let { tr(" via $it", " über $it", " tramite $it") } ?: "")
+            }
+            if (i == 0) who else tr("from ${hour(r.fromEpochHour)} $who", "ab ${hour(r.fromEpochHour)} $who", "dalle ${hour(r.fromEpochHour)} $who")
+        }.joinToString(", ")
+        val sameRain = rain.isEmpty() || rain.map { it.station to it.fromEpochHour } == main.map { it.station to it.fromEpochHour }
+        return when {
+            main.isEmpty() -> "$network · ${runs(rain)}"
+            sameRain -> "$network · ${runs(main)}"
+            else -> "$network · ${runs(main)}; ${tr("rain", "Regen", "pioggia")}: ${runs(rain)}"
+        }
+    }
+
+    companion object {
+        /** Runs from each hour's station (in hour order), merging neighbours from the same station and service. */
+        fun runsOf(byHour: List<Pair<Long, Past24hSourceRun>>): List<Past24hSourceRun> {
+            val out = ArrayList<Past24hSourceRun>()
+            for ((h, r) in byHour.sortedBy { it.first }) {
+                val last = out.lastOrNull()
+                if (last != null && last.station == r.station && last.via == r.via) continue
+                out += r.copy(fromEpochHour = h)
+            }
+            return out
+        }
+    }
+}
+
 @Immutable
 @Serializable
 data class Past24hHistorySummary(
     val sourceLabel: String,
     val isStationObserved: Boolean,
     val points: List<Past24hHourlyPoint>,
+    /** The stations the chart came from (when it came from stations). */
+    val stationNames: List<String> = emptyList(),
     val tempMinC: Double? = null,
     val tempMaxC: Double? = null,
     val rainTotal24hMm: Double = 0.0,
@@ -874,6 +943,8 @@ data class RawLiveTelemetry(
     val past24hPoints: List<Past24hHourlyPoint> = emptyList(),
     val past24hSourceLabel: String? = null,
     val past24hIsStationObserved: Boolean = false,
+    /** Which stations gave which hours of the past-24h chart (its source line is built from it in the place's time zone). */
+    val past24hSources: Past24hSources? = null,
     /** Latest temperature error of each trusted station around (measured against the models at its own spot). */
     val currentErrorSamples: List<CurrentErrorSample> = emptyList(),
     /** Italy: the Civil Protection radar's last hour at the place (display only, not used in any forecast). */

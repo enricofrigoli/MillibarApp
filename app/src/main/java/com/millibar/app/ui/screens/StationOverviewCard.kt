@@ -57,11 +57,11 @@ private enum class Role { PLACE, CORRECTING, SUSPECT, OTHER, VOLUNTEER }
 private fun StationOverviewEntry.isPlaceStation(now: NowSituationalSummary): Boolean =
     now.referenceStation?.id == id || past24hFrom(now)
 
-/** The past-24h label names its station ("DWD SYNOP · Name (…)", "MeteoSwiss: Name", "<network> · Name (…)"). */
+/** The past-24h chart came (in part) from this station: its station list, or the label for MeteoSwiss and GeoSphere ("MeteoSwiss: Name"). */
 private fun StationOverviewEntry.past24hFrom(now: NowSituationalSummary): Boolean {
     val h = now.past24hHistory?.takeIf { it.isStationObserved } ?: return false
     val n = name.substringBefore(" (").trim()
-    return n.isNotBlank() && (h.sourceLabel.contains(" · $n (") || h.sourceLabel.endsWith(": $n") || h.sourceLabel.endsWith(" · $n"))
+    return n.isNotBlank() && (h.stationNames.any { it.equals(n, ignoreCase = true) } || h.sourceLabel.contains(" · $n (") || h.sourceLabel.endsWith(": $n") || h.sourceLabel.endsWith(" · $n"))
 }
 
 private fun StationOverviewEntry.role(now: NowSituationalSummary): Role = when {

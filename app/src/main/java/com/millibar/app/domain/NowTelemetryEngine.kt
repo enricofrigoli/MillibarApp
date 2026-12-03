@@ -31,6 +31,7 @@ import kotlin.math.abs
 object NowTelemetryEngine {
 
     private val localHourFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+    const val SAT_SOLAR_SUFFIX = " · Meteosat Solar"
 
     fun buildSummary(
         location: SavedLocation,
@@ -203,7 +204,7 @@ object NowTelemetryEngine {
                 .mapNotNull { it.capeJKg }
         }.maxOrNull() ?: 0.0
 
-        val past24hSummary = buildPast24hSummary(liveTelemetry)
+        val past24hSummary = buildPast24hSummary(liveTelemetry, timeZone)
 
         return NowSituationalSummary(
             fetchedAtEpochSec = liveTelemetry?.fetchedAtEpochSec ?: nowEpochSec,
@@ -235,6 +236,7 @@ object NowTelemetryEngine {
 
     private fun buildPast24hSummary(
         liveTelemetry: RawLiveTelemetry?,
+        timeZone: ZoneId,
     ): com.millibar.app.domain.model.Past24hHistorySummary? {
         val pts = liveTelemetry?.past24hPoints.orEmpty().sortedBy { it.epochHour }
         if (pts.size < 2) return null
@@ -251,11 +253,17 @@ object NowTelemetryEngine {
         val rainTotal = intervalPts.sumOf { (it.precipMm ?: 0.0).coerceAtLeast(0.0) }
         val solarKwhM2 = intervalPts.sumOf { (it.solarRadiationWm2 ?: 0.0).coerceAtLeast(0.0) } / 1000.0
 
+        val observed = liveTelemetry?.past24hIsStationObserved == true
+        val sources = liveTelemetry?.past24hSources?.takeIf { observed }
+        // The stations, and from which hour each gave the chart, in the place's time zone.
+        val stationLabel = sources?.label { h -> localHourFmt.format(Instant.ofEpochSecond(h).atZone(timeZone)) }
+            ?.let { l -> if (liveTelemetry.past24hSourceLabel?.endsWith(SAT_SOLAR_SUFFIX) == true) l + SAT_SOLAR_SUFFIX else l }
         return com.millibar.app.domain.model.Past24hHistorySummary(
-            sourceLabel = liveTelemetry?.past24hSourceLabel
+            sourceLabel = stationLabel ?: liveTelemetry?.past24hSourceLabel
                 ?: com.millibar.app.domain.i18n.tr("Open-Meteo High-Res Analysis", "Open-Meteo Hochauflösende Analyse", "Analisi ad alta risoluzione Open-Meteo"),
-            isStationObserved = liveTelemetry?.past24hIsStationObserved == true,
+            isStationObserved = observed,
             points = pts,
+            stationNames = sources?.stations?.toList().orEmpty(),
             tempMinC = temps.minOrNull(),
             tempMaxC = temps.maxOrNull(),
             rainTotal24hMm = rainTotal,

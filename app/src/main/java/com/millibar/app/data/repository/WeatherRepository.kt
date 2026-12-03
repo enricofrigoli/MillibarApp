@@ -565,7 +565,7 @@ class WeatherRepository(
         }
         val past24hDwdDef = async {
             if (isGermany) {
-                runCatching { brightSky.fetchPast24hSynopHistory(location.lat, location.lon, location.elevationM) }.getOrNull()
+                runCatching { brightSky.fetchPast24hSynopHistory(location.lat, location.lon, location.elevationM) }.getOrNull()?.takeIf { it.points.isNotEmpty() }
             } else {
                 null
             }
@@ -623,9 +623,14 @@ class WeatherRepository(
         val past24hOm = past24hOmDef.await()
         // A station this refresh's rating holds under suspicion is not shown as the past 24 hours either (the label names it:
         // "DWD SYNOP · Name (…)", "MeteoSwiss: Name", "GeoSphere AT: Name", "<network> · Name (…)"); the model analysis stands in.
-        val past24hStation = (past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await())?.takeIf { (label, _, _) ->
-            val l = label.orEmpty()
-            poolInput.none { st -> st.heldSuspectBy(trust) && st.name.substringBefore(" (").let { n -> n.isNotBlank() && (l.contains(" · $n (") || l.endsWith(": $n")) } }
+        val past24hStation = (past24hDwdDef.await() ?: past24hArpaDef.await() ?: past24hAlpineDef.await())?.takeIf { hist ->
+            val l = hist.label.orEmpty()
+            val names = hist.sources?.stations.orEmpty()
+            poolInput.none { st ->
+                st.heldSuspectBy(trust) && st.name.substringBefore(" (").trim().let { n ->
+                    n.isNotBlank() && (l.contains(" · $n (") || l.endsWith(": $n") || names.any { it.equals(n, ignoreCase = true) })
+                }
+            }
         }
         val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations.filter { !it.suspect }, nowSec)?.rateCPer100m
 
@@ -633,7 +638,7 @@ class WeatherRepository(
             location = location,
             nowSec = nowSec,
             omPoints = past24hOm,
-            stationTriple = past24hStation,
+            station = past24hStation,
             satRad = satRad,
             liveLapseRateCPer100m = liveLapseRate,
         )
@@ -655,6 +660,7 @@ class WeatherRepository(
             past24hPoints = mergedPast24h,
             past24hSourceLabel = past24hSource,
             past24hIsStationObserved = past24hObserved,
+            past24hSources = past24hStation?.sources?.takeIf { past24hObserved },
             currentErrorSamples = currentErrorSamples,
             dpcRadar = dpcDef.await(),
             foreca = forecaDef.await(),
@@ -719,7 +725,7 @@ class WeatherRepository(
     private suspend fun fetchPast24hAlpineHistory(
         location: SavedLocation,
         exclude: Set<String> = emptySet(),
-    ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
+    ): com.millibar.app.domain.model.StationHistory? {
         val (label, elevM, rawObs) = alpineStations.fetchHistoricalGroundTruth(
             lat = location.lat,
             lon = location.lon,
@@ -743,17 +749,18 @@ class WeatherRepository(
                 windGustKmh = pt.windGusts10mKmh,
             )
         }
-        return Triple(label, elevM, points)
+        return com.millibar.app.domain.model.StationHistory(label, elevM, points)
     }
 
     /**
      * Pulls real hourly past-24h station observations from the best elevation-matched Italian ARPA station
-     * within 40 km (pinned station if configured, otherwise automatically selected from regional catalogs).
+     * within 40 km (pinned station if configured, otherwise automatically selected from regional catalogs). Complete
+     * hours the region has not published yet come from the same station's copy on MeteoHub, when it has one.
      */
     private suspend fun fetchPast24hItalianArpaHistory(
         location: SavedLocation,
         exclude: Set<String> = emptySet(),
-    ): Triple<String?, Double?, List<Past24hHourlyPoint>>? {
+    ): com.millibar.app.domain.model.StationHistory? {
         val pinned = location.arpaStation?.let { st ->
             val d = CalibrationEngine.haversineKm(location.lat, location.lon, st.lat, st.lon)
             if (d <= StationConstants.MAX_STATION_DISTANCE_KM) st.copy(distanceKm = d) else null
@@ -786,21 +793,65 @@ class WeatherRepository(
             )
         }
         val label = "${bestStation.network.label} · ${bestStation.name} (${"%.1f".format(Locale.US, bestStation.distanceKm)} km)"
-        return Triple(label, bestStation.elevationM, points)
+        val (filled, fromMeteoHub) = fillFromMeteoHub(bestStation, points)
+        val run = com.millibar.app.domain.model.Past24hSourceRun(bestStation.name, bestStation.distanceKm, 0L, bestStation.elevationM)
+        val runs = com.millibar.app.domain.model.Past24hSources.runsOf(
+            filled.map { it.epochHour to if (it.epochHour in fromMeteoHub) run.copy(via = "MeteoHub") else run },
+        )
+        return com.millibar.app.domain.model.StationHistory(
+            label = label,
+            heightM = bestStation.elevationM,
+            points = filled,
+            sources = com.millibar.app.domain.model.Past24hSources(bestStation.network.label, runs),
+        )
+    }
+
+    /**
+     * The hours after the region's last one (and that last hour, which can be part of an hour) from the station's MeteoHub
+     * copy, only hours MeteoHub has complete. Returns the points and the hours that came from MeteoHub after the last one.
+     */
+    private suspend fun fillFromMeteoHub(
+        station: com.millibar.app.domain.model.ArpaStationInfo,
+        points: List<Past24hHourlyPoint>,
+    ): Pair<List<Past24hHourlyPoint>, Set<Long>> {
+        val hub = meteoHub ?: return points to emptySet()
+        val lastHour = points.maxOfOrNull { it.epochHour } ?: return points to emptySet()
+        val lastCompleteStart = (System.currentTimeMillis() / 1000L / 3600L) * 3600L - 3600L
+        if (lastHour >= lastCompleteStart) return points to emptySet()
+        val recent = runCatching {
+            hub.fetchStationRecent(station.lat, station.lon, java.time.Instant.ofEpochSecond(lastHour - 600L), java.time.Instant.now())
+        }.getOrNull() ?: return points to emptySet()
+        val byHour = points.associateBy { it.epochHour }.toMutableMap()
+        val added = HashSet<Long>()
+        for (m in recent.hours) {
+            if (m.epochHour < lastHour || m.epochHour > lastCompleteStart) continue
+            val a = byHour[m.epochHour]
+            byHour[m.epochHour] = Past24hHourlyPoint(
+                epochHour = m.epochHour,
+                tempC = m.tempC ?: a?.tempC,
+                precipMm = m.precipMm ?: a?.precipMm,
+                relativeHumidityPct = m.relativeHumidityPct ?: a?.relativeHumidityPct,
+                solarRadiationWm2 = a?.solarRadiationWm2,
+                windSpeedKmh = m.windSpeedKmh ?: a?.windSpeedKmh,
+                windGustKmh = a?.windGustKmh,
+            )
+            if (m.epochHour > lastHour) added += m.epochHour
+        }
+        return byHour.values.sortedBy { it.epochHour } to added
     }
 
     private fun mergePast24hHistory(
         location: SavedLocation,
         nowSec: Long,
         omPoints: List<Past24hHourlyPoint>,
-        stationTriple: Triple<String?, Double?, List<Past24hHourlyPoint>>?,
+        station: com.millibar.app.domain.model.StationHistory?,
         satRad: List<com.millibar.app.domain.model.SatelliteRadiationPoint>,
         liveLapseRateCPer100m: Double? = null,
     ): Triple<List<Past24hHourlyPoint>, String?, Boolean> {
         val nowHour = (nowSec / 3600L) * 3600L
         val cutoffHour = nowHour - 24 * 3600L
         val omByHour = omPoints.filter { it.epochHour in cutoffHour..nowHour }.associateBy { it.epochHour }
-        val stationList = stationTriple?.third.orEmpty().filter { it.epochHour in cutoffHour..nowHour }
+        val stationList = station?.points.orEmpty().filter { it.epochHour in cutoffHour..nowHour }
         val stationByHour = stationList.associateBy { it.epochHour }
         val satByHour = satRad.filter { it.epochHour in cutoffHour..nowHour }.associate { it.epochHour to it.shortwaveWm2 }
 
@@ -809,19 +860,20 @@ class WeatherRepository(
 
         val useStation = stationByHour.size >= 8
         // The station's line ends at its last report: hours after it are not filled with a model, which would look like a
-        // measurement at "now" (ARPA Lombardia publishes up to about three hours late).
+        // measurement at "now" (ARPA Lombardia publishes about three hours late; the MeteoHub copy fills what it has).
         val lastStationHour = if (useStation) stationByHour.keys.max() else null
-        val stElev = stationTriple?.second
-        val adjustElev = useStation && stElev != null && abs(stElev - location.elevationM) > 20.0
+        // Each hour's temperature is moved to the place's height from the height of the station that gave it.
+        fun stElevAt(h: Long) = station?.sources?.heightAt(h) ?: station?.heightM
         val effectiveLapse = liveLapseRateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
 
         val merged = allHours.map { h ->
             val d = if (useStation) stationByHour[h] else null
             val o = if (lastStationHour != null && h > lastStationHour) null else omByHour[h]
             val sat = satByHour[h]
+            val stElev = stElevAt(h)
             val dTemp = d?.tempC?.let { t ->
-                if (adjustElev) {
-                    CalibrationEngine.adjustTempWithLapseRate(t, stElev!!, location.elevationM, effectiveLapse)
+                if (stElev != null && abs(stElev - location.elevationM) > 20.0) {
+                    CalibrationEngine.adjustTempWithLapseRate(t, stElev, location.elevationM, effectiveLapse)
                 } else {
                     t
                 }
@@ -841,8 +893,8 @@ class WeatherRepository(
         val stationHasSolar = useStation && stationList.any { it.solarRadiationWm2 != null }
         val sourceLabel = when {
             useStation && !stationHasSolar && hasSatCoverage ->
-                "${stationTriple?.first ?: "Ground Station"} · Meteosat Solar"
-            useStation -> stationTriple?.first ?: "Ground Station"
+                "${station?.label ?: "Ground Station"}${NowTelemetryEngine.SAT_SOLAR_SUFFIX}"
+            useStation -> station?.label ?: "Ground Station"
             hasSatCoverage -> "Open-Meteo Analysis · Meteosat Sat Solar"
             else -> "Open-Meteo High-Res Analysis"
         }

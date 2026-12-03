@@ -78,6 +78,27 @@ class MeteoHubClient(
         }
 
     /**
+     * The recent hours of the official MeteoHub station at the same spot as a regional ARPA station (within [MATCH_KM]):
+     * the civil-protection copy of the same station, which MeteoHub publishes sooner than some regions' own open data
+     * (ARPA Lombardia about 3 hours late, MeteoHub under an hour, 3 Dec 2026). Null when MeteoHub has no such station.
+     */
+    suspend fun fetchStationRecent(lat: Double, lon: Double, from: Instant, to: Instant): StationRecent? = withContext(Dispatchers.IO) {
+        val half = 0.005
+        val f = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneOffset.UTC)
+        val url = "https://meteohub.agenziaitaliameteo.it/api/observations".toHttpUrl().newBuilder()
+            .addQueryParameter("q", "license:CCBY_COMPLIANT;reftime:>=${f.format(from)};reftime:<=${f.format(to)};product:B12101 or B13003 or B13011 or B11002")
+            .addQueryParameter("latmin", "%.4f".format(Locale.US, lat - half))
+            .addQueryParameter("latmax", "%.4f".format(Locale.US, lat + half))
+            .addQueryParameter("lonmin", "%.4f".format(Locale.US, lon - half))
+            .addQueryParameter("lonmax", "%.4f".format(Locale.US, lon + half))
+            .build()
+        val req = Request.Builder().url(url).header("User-Agent", "MillibarAndroid/1.0 (personal-weather-app)").build()
+        val body = runCatching { httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.string() else null } }.getOrNull()
+            ?: return@withContext null
+        parseStationRecent(body, json, lat, lon)
+    }
+
+    /**
      * Hourly temperature, rain and radiation of every official station within [radiusKm], for the station archive
      * (domain/trust). MeteoHub serves at most three days per request and about ten days back without a login. Around
      * Bologna 60 hours are 6.2 MB (2 Dec 2026), so a 30-hour update on mobile data is about 3 MB. Throws when MeteoHub
@@ -153,6 +174,66 @@ class MeteoHubClient(
                 hours[key] = byVar
             }
             return stations to hours
+        }
+
+        const val MATCH_KM = 0.3
+
+        /** A MeteoHub station's recent hours; [hours] are labelled by their start, as the ARPA networks' hours are. */
+        data class StationRecent(val name: String, val hours: List<com.millibar.app.domain.model.Past24hHourlyPoint>)
+
+        /**
+         * The official station nearest to [lat]/[lon] (within [MATCH_KM]) and its complete hours, labelled by their start
+         * like the ARPA networks' hours (readings at :00 to :50 make the hour): rain only when all six 10-minute totals are
+         * there, temperature, humidity and wind as the mean of at least five readings.
+         */
+        fun parseStationRecent(body: String, json: Json, lat: Double, lon: Double): StationRecent? {
+            val data = runCatching { json.parseToJsonElement(body).jsonObject["data"]?.jsonArray }.getOrNull() ?: return null
+            val st = data.mapNotNull { e ->
+                val stat = e.jsonObject["stat"]?.jsonObject ?: return@mapNotNull null
+                val net = stat["net"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                if (net == "mnw") return@mapNotNull null
+                val sLat = stat["lat"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val sLon = stat["lon"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val d = CalibrationEngine.haversineKm(lat, lon, sLat, sLon)
+                if (d > MATCH_KM) null else Triple(d, stat, e.jsonObject)
+            }.minByOrNull { it.first } ?: return null
+            val details = (st.second["details"] as? JsonArray).orEmpty().map { it.jsonObject }
+            val name = details.firstOrNull { it["var"]?.jsonPrimitive?.contentOrNull == "B01019" }?.get("val")?.jsonPrimitive?.contentOrNull
+                ?: st.second["net"]!!.jsonPrimitive.content
+            val t = ArrayList<Pair<Long, Double>>(); val rh = ArrayList<Pair<Long, Double>>()
+            val rain = ArrayList<Pair<Long, Double>>(); val wind = ArrayList<Pair<Long, Double>>()
+            for (p in (st.third["prod"] as? JsonArray).orEmpty().map { it.jsonObject }) {
+                val code = p["var"]?.jsonPrimitive?.contentOrNull
+                val lev = p["lev"]?.jsonPrimitive?.contentOrNull ?: continue
+                val tr = p["trange"]?.jsonPrimitive?.contentOrNull?.split(",")?.mapNotNull { it.trim().toLongOrNull() } ?: continue
+                if (tr.size < 3) continue
+                val values = (p["val"] as? JsonArray).orEmpty().map { it.jsonObject }.mapNotNull { v ->
+                    if (v["rel"]?.jsonPrimitive?.intOrNull == 0) return@mapNotNull null
+                    val x = v["val"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                    val at = runCatching { LocalDateTime.parse(v["ref"]!!.jsonPrimitive.content).toEpochSecond(ZoneOffset.UTC) }.getOrNull() ?: return@mapNotNull null
+                    at to x
+                }
+                when {
+                    code == "B12101" && lev.startsWith("103,2000,") && tr[0] == 254L -> values.forEach { t += it.first to it.second - 273.15 }
+                    code == "B13003" && lev.startsWith("103,2000,") && tr[0] == 254L -> values.forEach { rh += it.first to it.second.coerceIn(1.0, 100.0) }
+                    code == "B13011" && lev.startsWith("1,") && tr[0] == 1L && tr[2] == 600L -> values.forEach { rain += it.first to it.second.coerceAtLeast(0.0) }
+                    code == "B11002" && lev.startsWith("103,10000,") && tr[0] == 254L -> values.forEach { wind += it.first to it.second * 3.6 }
+                }
+            }
+            fun byStart(xs: List<Pair<Long, Double>>) = xs.filter { it.first % 600L == 0L }.distinctBy { it.first }.groupBy { Math.floorDiv(it.first, 3600L) * 3600L }
+            fun means(xs: List<Pair<Long, Double>>) = byStart(xs).filterValues { it.size >= 5 }.mapValues { (_, g) -> g.map { it.second }.average() }
+            val rainH = byStart(rain).filterValues { it.size == 6 }.mapValues { (_, g) -> g.sumOf { it.second } }
+            val tH = means(t); val rhH = means(rh); val windH = means(wind)
+            val hours = (tH.keys + rainH.keys).sorted().map { h ->
+                com.millibar.app.domain.model.Past24hHourlyPoint(
+                    epochHour = h,
+                    tempC = tH[h],
+                    precipMm = rainH[h],
+                    relativeHumidityPct = rhH[h],
+                    windSpeedKmh = windH[h],
+                )
+            }
+            return StationRecent(name, hours)
         }
 
         /** Pieces (end, seconds, value) to hours that end at the label: an hourly piece as it is, shorter ones only when they fill the hour. */
