@@ -97,7 +97,7 @@ fun PowerUserScreen(
     // Opened from the Now tab's link: scroll to the station overview (its index depends on the optional cards above it).
     androidx.compose.runtime.LaunchedEffect(focusStations) {
         if (focusStations) {
-            val index = 4 + (if (bundle.googleBenchmark != null) 1 else 0) + (if (bundle.forecaBenchmark != null) 1 else 0) +
+            val index = 3 + (if (bundle.googleBenchmark != null) 1 else 0) + (if (bundle.forecaBenchmark != null) 1 else 0) +
                 (if (bundle.forecastTrend != null) 1 else 0)
             listState.animateScrollToItem(index)
             onStationsFocused()
@@ -348,7 +348,21 @@ fun PowerUserScreen(
             }
         }
 
-        // 5. On-Device Self-Calibration & Ground-Truth Loop Card
+        // 5b. Every station around and what it does (built by the live refresh; nothing new is fetched)
+        val stationNow = bundle.nowSummary
+        val stationOverview = stationNow?.stationOverview
+        if (stationNow != null && stationOverview != null && radarMapClient != null) {
+            item(key = "stations") {
+                StationOverviewCard(
+                    location = bundle.location,
+                    now = stationNow,
+                    overview = stationOverview,
+                    radarMapClient = radarMapClient,
+                )
+            }
+        }
+
+        // 5c. On-Device Self-Calibration (after the stations) & Ground-Truth Loop Card
         item(key = "calibration") {
             SurfaceCard(
                 title = tr("On-Device Self-Calibration (SQLite Loop)", "Lokale Selbstkalibrierung (SQLite)", "Auto-calibrazione locale (SQLite)"),
@@ -522,20 +536,6 @@ fun PowerUserScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // 5b. Every station around and what it does (built by the live refresh; nothing new is fetched)
-        val stationNow = bundle.nowSummary
-        val stationOverview = stationNow?.stationOverview
-        if (stationNow != null && stationOverview != null && radarMapClient != null) {
-            item(key = "stations") {
-                StationOverviewCard(
-                    location = bundle.location,
-                    now = stationNow,
-                    overview = stationOverview,
-                    radarMapClient = radarMapClient,
-                )
             }
         }
 

@@ -88,9 +88,6 @@ fun EverydayGlanceScreen(
         bundle.daily.firstOrNull { it.dateIso == todayIso } ?: bundle.daily.firstOrNull()
     }
     val next24 = remember(bundle.hourly) { bundle.hourly.take(24) }
-    val activeHyperShort = remember(bundle.hyperShortNowcast) {
-        bundle.hyperShortNowcast?.takeIf { it.hasActivePrecip || it.maxGust6hKmh >= 45.0 }
-    }
     var showRawRadarDetail by remember(bundle.location.id) { mutableStateOf(false) }
 
     LazyColumn(
@@ -123,12 +120,25 @@ fun EverydayGlanceScreen(
             }
         }
 
-        // 4. Contextual Hyper-Short 6h Nowcast Curve (promoted when precip or strong gusts expected in next 6h)
-        activeHyperShort?.let { hs ->
-            item(key = "hyper_short") {
-                val hasRawSubRadar = bundle.radarNowcast.isNotEmpty() || bundle.rainbowNowcast != null
+        // 4. Optional BYOK Rainbow.ai 1 km AI Precipitation Nowcast (0-4h), first when the user has a key
+        bundle.rainbowNowcast?.let { rb ->
+            item(key = "rainbow_nowcast") {
                 SurfaceCard(
-                    title = tr("Next 6 Hours (15-Min Nowcast)", "Nächste 6 Stunden (15-Min-Nowcast)", "Prossime 6 ore (Nowcast 15 min)"),
+                    title = tr("Rainbow.ai 1 km AI Radar (0–4h)", "Rainbow.ai 1-km-KI-Radar (0–4h)", "Rainbow.ai Radar IA 1 km (0–4h)"),
+                    helpTopic = MetricHelpCatalog.RAINBOW_NOWCAST,
+                    actionLabel = tr("Radar Map →", "Radarkarte →", "Mappa radar →"),
+                    onAction = onOpenNow,
+                ) {
+                    RainbowNowcastBar(summary = rb)
+                }
+            }
+        }
+
+        // 5. Hyper-Short 6h Nowcast Curve (15-minute steps), with the DWD 1 km point radar bars on request
+        bundle.hyperShortNowcast?.let { hs ->
+            item(key = "hyper_short") {
+                SurfaceCard(
+                    title = tr("Hyper-Short 6h Nowcast (15-Min Curve)", "6h-Kurzfrist-Nowcast (15-Min-Kurve)", "Nowcast 6h (Curva 15 min)"),
                     helpTopic = MetricHelpCatalog.HYPER_SHORT_NOWCAST,
                     actionLabel = tr("Live Radar →", "Live-Radar →", "Radar live →"),
                     onAction = onOpenNow,
@@ -138,10 +148,19 @@ fun EverydayGlanceScreen(
                             text = hs.headline,
                             style = MaterialTheme.typography.bodyMedium,
                             color = SkyAccent,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = tr(
+                                "Source: ${hs.sourceLabel} · 6h total ${"%.1f".format(hs.total6hMm)} mm",
+                                "Quelle: ${hs.sourceLabel} · 6h-Summe ${"%.1f".format(hs.total6hMm)} mm",
+                                "Fonte: ${hs.sourceLabel} · Totale 6h ${"%.1f".format(hs.total6hMm)} mm",
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         HyperShortNowcastChart(nowcast = hs)
-                        if (hasRawSubRadar) {
+                        if (bundle.radarNowcast.isNotEmpty()) {
                             TextButton(
                                 onClick = { showRawRadarDetail = !showRawRadarDetail },
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
@@ -156,14 +175,7 @@ fun EverydayGlanceScreen(
                                 )
                             }
                             AnimatedVisibility(visible = showRawRadarDetail) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (bundle.radarNowcast.isNotEmpty()) {
-                                        DwdRadarNowcastBar(frames = bundle.radarNowcast)
-                                    }
-                                    bundle.rainbowNowcast?.let { rb ->
-                                        RainbowNowcastBar(summary = rb)
-                                    }
-                                }
+                                DwdRadarNowcastBar(frames = bundle.radarNowcast)
                             }
                         }
                     }
@@ -171,8 +183,8 @@ fun EverydayGlanceScreen(
             }
         }
 
-        // 5a. DWD 1 km Point Radar Forecast (shown standalone when hyper-short card is not active)
-        if (activeHyperShort == null && bundle.radarNowcast.isNotEmpty()) {
+        // 5a. DWD 1 km Point Radar Forecast on its own when there is no 6h nowcast
+        if (bundle.hyperShortNowcast == null && bundle.radarNowcast.isNotEmpty()) {
             item(key = "dwd_point_radar") {
                 SurfaceCard(
                     title = tr("DWD 1 km Point Radar (5-Min Nowcast)", "DWD 1-km-Punktradar (5-Min-Nowcast)", "Radar puntuale DWD 1 km (Nowcast 5 min)"),
@@ -185,21 +197,7 @@ fun EverydayGlanceScreen(
             }
         }
 
-        // 5b. Optional BYOK Rainbow.ai 1 km AI Precipitation Nowcast (shown standalone when hyper-short card is not active)
-        if (activeHyperShort == null && bundle.rainbowNowcast != null) {
-            item(key = "rainbow_nowcast") {
-                SurfaceCard(
-                    title = tr("Rainbow.ai 1 km AI Radar (0–4h)", "Rainbow.ai 1-km-KI-Radar (0–4h)", "Rainbow.ai Radar IA 1 km (0–4h)"),
-                    helpTopic = MetricHelpCatalog.RAINBOW_NOWCAST,
-                    actionLabel = tr("Radar Map →", "Radarkarte →", "Mappa radar →"),
-                    onAction = onOpenNow,
-                ) {
-                    RainbowNowcastBar(summary = bundle.rainbowNowcast)
-                }
-            }
-        }
-
-        // 5. Hourly Glance Strip
+        // 6. Hourly Glance Strip
         item(key = "hourly_strip") {
             SurfaceCard(title = tr("Next 24 Hours", "Nächste 24 Stunden", "Prossime 24 ore")) {
                 LazyRow(
@@ -212,7 +210,7 @@ fun EverydayGlanceScreen(
             }
         }
 
-        // 6. 36-Hour Confidence Chart
+        // 7. 36-Hour Confidence Chart
         item(key = "confidence_chart") {
             SurfaceCard(
                 title = tr("36-Hour Temperature & Rain Trend", "36-Stunden-Temperatur- & Regentrend", "Tendenza temperatura e pioggia 36 ore"),
@@ -224,7 +222,7 @@ fun EverydayGlanceScreen(
             }
         }
 
-        // 7. 10-Day Outlook (with snowfall + dProg/dt shift indicators)
+        // 8. 10-Day Outlook (with snowfall + dProg/dt shift indicators)
         if (bundle.daily.isNotEmpty()) {
             item(key = "daily_outlook") {
                 val (weekMin, weekMax) = remember(bundle.daily) {

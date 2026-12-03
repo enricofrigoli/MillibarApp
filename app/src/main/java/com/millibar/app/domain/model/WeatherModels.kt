@@ -955,6 +955,8 @@ data class RawLiveTelemetry(
     val stationOverview: StationOverview? = null,
     /** Foreca's chance of rain with the user's own key (benchmark only). */
     val foreca: ForecaBenchmark? = null,
+    /** Italy: more official stations (MeteoHub) for the valley inversion estimate, near the place and its height. */
+    val lapseStations: List<LiveStationReading> = emptyList(),
 )
 
 /** What a station does for the place right now. */

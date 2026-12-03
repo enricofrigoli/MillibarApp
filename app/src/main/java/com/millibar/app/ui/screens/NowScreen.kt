@@ -134,7 +134,7 @@ fun NowScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 0. Today in one line: the same numbers as the top of the Forecast tab (temperature now, sky, feels-like, high/low)
+        // 0. Temperature now and feels-like, large, with the sky and today's high/low (the same numbers as the Forecast tab)
         item(key = "today_line") {
             NowTodayLine(bundle = bundle, nowPoint = nowPoint)
         }
@@ -177,51 +177,10 @@ fun NowScreen(
             }
         }
 
-        // 2b. Optional BYOK Rainbow.ai 1 km AI Radar Nowcast (0-4h minute-by-minute)
-        bundle.rainbowNowcast?.let { rb ->
-            item(key = "rainbow_nowcast_now") {
-                SurfaceCard(
-                    title = tr("Rainbow.ai 1 km AI Radar (0–4h)", "Rainbow.ai 1-km-KI-Radar (0–4h)", "Rainbow.ai Radar IA 1 km (0–4h)"),
-                    helpTopic = MetricHelpCatalog.RAINBOW_NOWCAST,
-                ) {
-                    RainbowNowcastBar(summary = rb)
-                }
-            }
-        }
-
         // 3. Past 24 Hours History (Temp, Rain, Humidity, Solar Radiation, Wind & Gusts)
         now.past24hHistory?.let { history ->
             item(key = "past_24h_history") {
                 Past24hHistoryCard(history = history)
-            }
-        }
-
-        // 4. Hyper-Short 6-Hour Nowcast Curve (15-Minute Resolution)
-        bundle.hyperShortNowcast?.let { hs ->
-            item(key = "hyper_short_now") {
-                SurfaceCard(
-                    title = tr("Hyper-Short 6h Nowcast (15-Min Curve)", "6h-Kurzfrist-Nowcast (15-Min-Kurve)", "Nowcast 6h (Curva 15 min)"),
-                    helpTopic = MetricHelpCatalog.HYPER_SHORT_NOWCAST,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = hs.headline,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SkyAccent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = tr(
-                                "Source: ${hs.sourceLabel} · 6h total ${"%.1f".format(hs.total6hMm)} mm",
-                                "Quelle: ${hs.sourceLabel} · 6h-Summe ${"%.1f".format(hs.total6hMm)} mm",
-                                "Fonte: ${hs.sourceLabel} · Totale 6h ${"%.1f".format(hs.total6hMm)} mm",
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        HyperShortNowcastChart(nowcast = hs)
-                    }
-                }
             }
         }
 
@@ -1867,36 +1826,63 @@ private fun NowTodayLine(bundle: FusedForecastBundle, nowPoint: HourlyConsensusP
         val iso = java.time.Instant.ofEpochSecond(bundle.fetchedAtEpochSec).atZone(zone).toLocalDate().toString()
         bundle.daily.firstOrNull { it.dateIso == iso }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    // The temperature now and how it feels lead the tab, in the Forecast tab's hero style (the tiles below are smaller).
+    androidx.compose.material3.Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        ConditionIcon(condition = nowPoint.condition, size = 28.dp)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "${nowPoint.tempC.roundToInt()}° · ${nowPoint.condition.label}",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = buildString {
-                    append(tr("Feels ${nowPoint.apparentTempC.roundToInt()}°", "Gefühlt ${nowPoint.apparentTempC.roundToInt()}°", "Percepita ${nowPoint.apparentTempC.roundToInt()}°"))
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    text = "${nowPoint.tempC.roundToInt()}°",
+                    style = MaterialTheme.typography.displayLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = tr("Feels like", "Gefühlt", "Percepita"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "${nowPoint.apparentTempC.roundToInt()}°",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ConditionIcon(condition = nowPoint.condition, size = 28.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = nowPoint.condition.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     today?.let { d ->
-                        append(
-                            tr(
-                                "  ·  H ${d.tempMaxC.roundToInt()}°  L ${d.tempMinC.roundToInt()}°",
-                                "  ·  H ${d.tempMaxC.roundToInt()}°  T ${d.tempMinC.roundToInt()}°",
-                                "  ·  Max ${d.tempMaxC.roundToInt()}°  Min ${d.tempMinC.roundToInt()}°",
+                        Text(
+                            text = tr(
+                                "H ${d.tempMaxC.roundToInt()}°  L ${d.tempMinC.roundToInt()}°",
+                                "H ${d.tempMaxC.roundToInt()}°  T ${d.tempMinC.roundToInt()}°",
+                                "Max ${d.tempMaxC.roundToInt()}°  Min ${d.tempMinC.roundToInt()}°",
                             ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                }
+            }
         }
     }
 }

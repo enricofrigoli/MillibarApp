@@ -51,7 +51,8 @@ object NowTelemetryEngine {
             .sortedBy { it.distanceKm }
 
         // 0. Estimate live vertical lapse rate (dT/dz) across <= 40 km stations spanning >= 250 m altitude
-        val lapseEstimate = CalibrationEngine.estimateLiveLapseRate(stations, nowEpochSec)
+        // Italy: MeteoHub's stations join (stations far above or below the place are left out: they measure another layer).
+        val lapseEstimate = CalibrationEngine.estimateLiveLapseRate(stations + liveTelemetry?.lapseStations.orEmpty(), nowEpochSec)
         val effectiveLapseRate = lapseEstimate?.rateCPer100m ?: CalibrationEngine.STANDARD_LAPSE_RATE_C_PER_100M
 
         // 1. The reference station for the temperature and humidity at the place (Model-vs-Reality, humidity tile): only one

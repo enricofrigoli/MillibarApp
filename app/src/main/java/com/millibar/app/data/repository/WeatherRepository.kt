@@ -602,7 +602,9 @@ class WeatherRepository(
         val trust = stationTrust?.let { k -> runCatching { k.update(location.id, location.lat, location.lon, poolInput, nowSec, meteoHubHours) }.getOrNull() }
             ?: com.millibar.app.domain.trust.TrustBook.EMPTY
         val rawStations = fetchedStations.filter { it.distanceKm <= StationConstants.MAX_STATION_DISTANCE_KM }
-        val stations = deduplicateColocatedStations(rawStations).map { st ->
+        // Regional Italian readings take the temperature of their MeteoHub copy when it is newer (ARPA Lombardia publishes
+        // hours late); the station correction above keeps its own inputs.
+        val stations = deduplicateColocatedStations(rawStations).map { com.millibar.app.domain.engine.MeteoHubCopies.freshen(it, meteoHubStations) }.map { st ->
             if (stationTrust == null || !st.kind.isOfficialReference || st.temperatureC == null) st
             else st.copy(trust = trust[st.id, com.millibar.app.domain.trust.TrustVariable.TEMPERATURE], trustChecked = true)
         }
@@ -632,7 +634,9 @@ class WeatherRepository(
                 }
             }
         }
-        val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations.filter { !it.suspect }, nowSec)?.rateCPer100m
+        val lapseStations = com.millibar.app.domain.engine.MeteoHubCopies.lapseCandidates(meteoHubStations, location.elevationM) { it.heldSuspectBy(trust) }
+        // The same estimate as the Now tab's inversion box (with MeteoHub's stations in Italy).
+        val liveLapseRate = CalibrationEngine.estimateLiveLapseRate(stations.filter { !it.suspect } + lapseStations, nowSec)?.rateCPer100m
 
         val (mergedPast24h, past24hSource, past24hObserved) = mergePast24hHistory(
             location = location,
@@ -661,6 +665,7 @@ class WeatherRepository(
             past24hSourceLabel = past24hSource,
             past24hIsStationObserved = past24hObserved,
             past24hSources = past24hStation?.sources?.takeIf { past24hObserved },
+            lapseStations = lapseStations,
             currentErrorSamples = currentErrorSamples,
             dpcRadar = dpcDef.await(),
             foreca = forecaDef.await(),
